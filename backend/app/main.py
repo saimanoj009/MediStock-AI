@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Res
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from .assistant import explain_decisions
@@ -118,7 +119,11 @@ async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
     ensure_schema_upgrades(engine)
     with SessionLocal() as db:
-        seed_database(db)
+        try:
+            seed_database(db)
+        except IntegrityError:
+            db.rollback()
+            logger.info("seed_skipped_concurrent_init")
         if settings.bootstrap_admin_email.strip() and settings.bootstrap_admin_password:
             try:
                 bootstrap_admin(

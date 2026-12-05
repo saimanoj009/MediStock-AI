@@ -1,9 +1,22 @@
+import os
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
+from sqlalchemy.pool import NullPool
 from .config import settings
 
-connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
-engine = create_engine(settings.database_url, connect_args=connect_args, pool_pre_ping=True)
+is_sqlite = settings.database_url.startswith("sqlite")
+is_vercel = os.environ.get("VERCEL") == "1" or bool(os.environ.get("VERCEL_ENV"))
+
+connect_args = {"check_same_thread": False} if is_sqlite else {}
+engine_kwargs: dict = {
+    "connect_args": connect_args,
+    "pool_pre_ping": True,
+}
+if is_vercel and not is_sqlite:
+    # Avoid exhausting managed PostgreSQL connection limits across serverless invocations.
+    engine_kwargs["poolclass"] = NullPool
+
+engine = create_engine(settings.database_url, **engine_kwargs)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 

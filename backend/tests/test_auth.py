@@ -378,3 +378,13 @@ def test_admin_self_deactivation_demotion_and_like_wildcard_escaping(client, iso
     wildcard_res = client.get("/api/admin/users?q=%25")
     assert wildcard_res.status_code == 200
     assert wildcard_res.json() == []
+
+
+def test_vercel_runtime_rejects_sqlite_and_normalizes_postgres(monkeypatch):
+    monkeypatch.setenv("VERCEL", "1")
+    with pytest.raises(ValidationError):
+        Settings(database_url="sqlite:///./medistock.db")
+
+    pg = Settings(database_url="postgres://user:pass@host:5432/medistock")
+    assert pg.database_url == "postgresql+psycopg://user:pass@host:5432/medistock"
+    assert pg.cookie_secure is True

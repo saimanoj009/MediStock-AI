@@ -1,3 +1,4 @@
+import os
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -30,7 +31,22 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     @model_validator(mode="after")
-    def validate_cookie_policy(self):
+    def validate_runtime_policy(self):
+        # Normalize standard PostgreSQL schemes for SQLAlchemy + psycopg v3
+        if self.database_url.startswith("postgres://"):
+            self.database_url = "postgresql+psycopg://" + self.database_url[len("postgres://") :]
+        elif self.database_url.startswith("postgresql://"):
+            self.database_url = "postgresql+psycopg://" + self.database_url[len("postgresql://") :]
+
+        is_vercel = os.environ.get("VERCEL") == "1" or bool(os.environ.get("VERCEL_ENV"))
+        if is_vercel:
+            if self.database_url.startswith("sqlite"):
+                raise ValueError(
+                    "Local SQLite cannot be used on Vercel; set DATABASE_URL to an external managed PostgreSQL database."
+                )
+            if "COOKIE_SECURE" not in os.environ:
+                self.cookie_secure = True
+
         samesite = self.cookie_samesite.strip().lower()
         if samesite not in ("lax", "strict", "none"):
             raise ValueError("COOKIE_SAMESITE must be one of: lax, strict, none.")
@@ -41,7 +57,14 @@ class Settings(BaseSettings):
 
     @property
     def allowed_origins(self) -> list[str]:
-        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        origins = [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        for env_key in ("VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_BRANCH_URL"):
+            host = os.environ.get(env_key, "").strip()
+            if host:
+                url = host if host.startswith("http") else f"https://{host}"
+                if url not in origins:
+                    origins.append(url)
+        return origins
 
 
 settings = Settings()

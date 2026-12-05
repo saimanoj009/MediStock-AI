@@ -156,28 +156,22 @@ npm run build
 
 ---
 
-## Deployment Instructions
+## Deployment Instructions (Single Vercel Project with Services)
 
-### Backend on Render
+MediStock AI is configured via [vercel.json](vercel.json) as a single Vercel project with two services:
+- `frontend` (`frontend/`, Vite) serving `/` and all client routes
+- `backend` (`backend/`, FastAPI, entrypoint `app.main:app`) serving `/api/*`
 
-1. Push this repository to a **public, single-branch GitHub repository**.
-2. Create a Render Web Service with Root Directory set to `backend`.
-3. Build command: `pip install -r requirements.txt`
-4. Start command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-5. Set environment variables:
-   - `CORS_ORIGINS=https://YOUR-VERCEL-DOMAIN`
+1. Import this repository into Vercel (keep Root Directory as the repository root so `vercel.json` is detected).
+2. Provision an external managed PostgreSQL database (Vercel's serverless filesystem is ephemeral and cannot persist SQLite).
+3. Configure environment variables in Vercel:
+   - `DATABASE_URL=<managed-postgresql-url>`
    - `JWT_SECRET_KEY=<strong-random-secret>`
    - `COOKIE_SECURE=true`
-   - `COOKIE_SAMESITE=none` (required for cross-origin HTTPS cookies between Vercel and Render)
-   - `DATABASE_URL=<managed-postgresql-url>` (recommended for persistent storage)
-   - Optional: `GEMINI_API_KEY`, `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD`
-
-### Frontend on Vercel
-
-1. Import the repository into Vercel with Root Directory set to `frontend`.
-2. Framework preset: `Vite` (Build: `npm run build`, Output: `dist`).
-3. Set `VITE_API_BASE_URL=https://YOUR-RENDER-SERVICE.onrender.com/api`.
-4. Deploy and verify `CORS_ORIGINS` on Render matches the deployed Vercel origin.
+   - `COOKIE_SAMESITE=lax` (same-origin `/api` routing on Vercel)
+   - `BOOTSTRAP_ADMIN_EMAIL=<admin-email>` and `BOOTSTRAP_ADMIN_PASSWORD=<strong-password>` (for initial one-time admin creation)
+   - Optional: `GEMINI_API_KEY`
+4. Deploy. Do not set `VITE_API_BASE_URL` in production so the frontend uses the same-origin `/api` path automatically.
 
 ---
 
