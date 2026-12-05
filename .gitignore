@@ -15,3 +15,7 @@ build/
 *.sqlite
 *.log
 .DS_Store
+
+.vercel
+.env*
+.neon
