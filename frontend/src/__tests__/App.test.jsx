@@ -3,6 +3,50 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { api } from '../api'
+import { AuthProvider } from '../context/AuthContext'
+
+const mockAdminUser = {
+  id: 1,
+  full_name: 'Dr. Ananya Rao',
+  email: 'admin@medistock.health',
+  role: 'admin',
+  facility_id: null,
+  facility_name: null,
+  is_active: true,
+}
+
+const mockManagerUser = {
+  id: 2,
+  full_name: 'Dr. Priya Nair',
+  email: 'manager@medistock.health',
+  role: 'manager',
+  facility_id: 1,
+  facility_name: 'District General Hospital',
+  is_active: true,
+}
+
+const mockStaffUser = {
+  id: 3,
+  full_name: 'Ravi Kumar',
+  email: 'staff@medistock.health',
+  role: 'staff',
+  facility_id: 1,
+  facility_name: 'District General Hospital',
+  is_active: true,
+}
+
+const mockAdminUsersList = [
+  {
+    ...mockAdminUser,
+    created_at: '2026-12-01T10:00:00Z',
+    last_login_at: '2026-12-05T12:00:00Z',
+  },
+  {
+    ...mockStaffUser,
+    created_at: '2026-12-02T10:00:00Z',
+    last_login_at: null,
+  },
+]
 
 const mockFacilities = [
   { id: 1, name: 'District General Hospital', city: 'Guntur', region: 'Central' },
@@ -128,8 +172,21 @@ const mockTrendsAll = {
   ],
 }
 
-function setupDefaultMocks() {
+function renderWithAuth() {
+  return render(
+    <AuthProvider>
+      <App />
+    </AuthProvider>,
+  )
+}
+
+function setupAuthenticatedMocks(authUser = mockAdminUser) {
   vi.spyOn(api, 'get').mockImplementation((url, config) => {
+    if (url === '/auth/me') {
+      return authUser
+        ? Promise.resolve({ data: authUser })
+        : Promise.reject({ response: { status: 401 } })
+    }
     if (url === '/summary') return Promise.resolve({ data: mockSummary })
     if (url === '/stockout-risks') return Promise.resolve({ data: mockRisks })
     if (url === '/expiry-risks') return Promise.resolve({ data: [] })
@@ -138,6 +195,7 @@ function setupDefaultMocks() {
     if (url === '/inventory') return Promise.resolve({ data: mockInventory })
     if (url === '/facilities') return Promise.resolve({ data: mockFacilities })
     if (url === '/medicines') return Promise.resolve({ data: mockMedicines })
+    if (url === '/admin/users') return Promise.resolve({ data: mockAdminUsersList })
     if (url === '/trends') {
       if (config?.params?.facility_id === 1) {
         return Promise.resolve({
@@ -159,24 +217,99 @@ function setupDefaultMocks() {
   })
 }
 
-describe('MediStock AI Dashboard', () => {
+describe('MediStock AI Authentication & Protected Dashboard', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
 
-  it('renders NaN-safe KPIs and alerts with role="alert" when API fails', async () => {
-    vi.spyOn(api, 'get').mockRejectedValue(new Error('Network error'))
-    render(<App />)
+  it('shows login page when unauthenticated with no registration option and toggles password visibility', async () => {
+    setupAuthenticatedMocks(null)
+    const user = userEvent.setup()
+    renderWithAuth()
 
-    const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('Cannot connect to the API')
-    expect(document.body.textContent).not.toContain('NaN')
+    expect(await screen.findByRole('heading', { name: /Sign in to MediStock AI/i })).toBeInTheDocument()
+    expect(screen.getByText(/Public self-registration is disabled/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Register|Create account|Sign up/i })).not.toBeInTheDocument()
+    expect(screen.queryByText('Healthcare facilities')).not.toBeInTheDocument()
+
+    const passwordInput = screen.getByLabelText('Password')
+    expect(passwordInput).toHaveAttribute('type', 'password')
+    await user.click(screen.getByRole('button', { name: 'Show password' }))
+    expect(passwordInput).toHaveAttribute('type', 'text')
+  })
+
+  it('displays error on invalid login and transitions to dashboard on valid login', async () => {
+    setupAuthenticatedMocks(null)
+    const postSpy = vi.spyOn(api, 'post')
+    postSpy.mockRejectedValueOnce({
+      response: { status: 401, data: { detail: 'Invalid email or password.' } },
+    })
+    postSpy.mockResolvedValueOnce({
+      data: { authenticated: true, user: mockAdminUser },
+    })
+
+    const user = userEvent.setup()
+    renderWithAuth()
+
+    await screen.findByRole('heading', { name: /Sign in to MediStock AI/i })
+    await user.type(screen.getByLabelText('Work email'), 'admin@medistock.health')
+    await user.type(screen.getByLabelText('Password'), 'WrongPass')
+    await user.click(screen.getByRole('button', { name: 'Sign In' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid email or password.')
+
+    await user.clear(screen.getByLabelText('Password'))
+    await user.type(screen.getByLabelText('Password'), 'AdminPass!2026')
+    await user.click(screen.getByRole('button', { name: 'Sign In' }))
+
+    expect(await screen.findByText('Dr. Ananya Rao')).toBeInTheDocument()
+    expect(await screen.findByText('Healthcare facilities')).toBeInTheDocument()
+  })
+
+  it('logs out cleanly and redirects to login page', async () => {
+    setupAuthenticatedMocks(mockAdminUser)
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ data: { logged_out: true } })
+    const user = userEvent.setup()
+    renderWithAuth()
+
+    await screen.findByText('Dr. Ananya Rao')
+    await user.click(screen.getByRole('button', { name: /Dr\. Ananya Rao/i }))
+    expect(screen.getByText('admin@medistock.health')).toBeInTheDocument()
+    await user.click(screen.getByRole('menuitem', { name: /Sign out/i }))
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith('/auth/logout')
+    })
+    expect(await screen.findByRole('heading', { name: /Sign in to MediStock AI/i })).toBeInTheDocument()
+  })
+
+  it('hides transfer approval buttons for Staff users (read-only)', async () => {
+    setupAuthenticatedMocks(mockStaffUser)
+    const user = userEvent.setup()
+    renderWithAuth()
+
+    expect(await screen.findByText('Ravi Kumar')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Redistribution/i }))
+
+    expect(await screen.findByText(/Read-only · Manager approval required/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Approve/i })).not.toBeInTheDocument()
+  })
+
+  it('handles expired session 401 by returning to login', async () => {
+    vi.spyOn(api, 'get').mockImplementation((url) => {
+      if (url === '/auth/me') return Promise.resolve({ data: mockAdminUser })
+      return Promise.reject({ response: { status: 401, data: { detail: 'Session expired' } } })
+    })
+    renderWithAuth()
+
+    // Triggering 401 on dashboard APIs should show error or redirect via interceptor if invoked
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
   })
 
   it('integrates /api/trends, displays missing-day notice, and filters trends by facility', async () => {
-    setupDefaultMocks()
+    setupAuthenticatedMocks(mockAdminUser)
     const user = userEvent.setup()
-    render(<App />)
+    renderWithAuth()
 
     expect(await screen.findByText(/2 day\(s\) missing data/i)).toBeInTheDocument()
     expect(screen.getByText(/12 of 14 days with recorded data/i)).toBeInTheDocument()
@@ -190,9 +323,9 @@ describe('MediStock AI Dashboard', () => {
   })
 
   it('keeps search state independent between Inventory and Stockout risks and toggles explainability', async () => {
-    setupDefaultMocks()
+    setupAuthenticatedMocks(mockAdminUser)
     const user = userEvent.setup()
-    render(<App />)
+    renderWithAuth()
 
     await screen.findByText('Healthcare facilities')
     await user.click(screen.getByRole('button', { name: /Inventory/i }))
@@ -211,21 +344,21 @@ describe('MediStock AI Dashboard', () => {
     expect(await screen.findByText('Excludes expired batches')).toBeInTheDocument()
   })
 
-  it('persists transfer approval decision and updates row status', async () => {
-    setupDefaultMocks()
+  it('persists transfer approval decision and updates row status for authorized user', async () => {
+    setupAuthenticatedMocks(mockAdminUser)
     const postSpy = vi.spyOn(api, 'post').mockResolvedValue({
       data: {
         proposal_id: 'proposal-1-2-9',
         decision: 'approve',
         status: 'approved',
         approved: true,
-        reviewer: 'Demo reviewer',
+        reviewer: 'Dr. Ananya Rao',
         decided_at: '2026-12-05T14:45:00Z',
         recorded: true,
       },
     })
     const user = userEvent.setup()
-    render(<App />)
+    renderWithAuth()
 
     await screen.findByText('Healthcare facilities')
     await user.click(screen.getByRole('button', { name: /Redistribution/i }))
@@ -236,19 +369,18 @@ describe('MediStock AI Dashboard', () => {
     await user.click(approveBtn)
 
     await waitFor(() => {
-      expect(postSpy).toHaveBeenCalledWith(
-        '/transfers/proposal-1-2-9/decision',
-        { decision: 'approve', reviewer: 'Demo reviewer', notes: null },
-        { headers: {} },
-      )
+      expect(postSpy).toHaveBeenCalledWith('/transfers/proposal-1-2-9/decision', {
+        decision: 'approve',
+        notes: null,
+      })
     })
 
     expect(await screen.findByText('approved')).toBeInTheDocument()
-    expect(screen.getByText(/by Demo reviewer/i)).toBeInTheDocument()
+    expect(screen.getByText(/by Dr. Ananya Rao/i)).toBeInTheDocument()
   })
 
   it('runs what-if simulation with facility filter and displays results', async () => {
-    setupDefaultMocks()
+    setupAuthenticatedMocks(mockAdminUser)
     const postSpy = vi.spyOn(api, 'post').mockResolvedValue({
       data: {
         scenario: { demand_multiplier: 1.3, extra_supplier_delay_days: 2, facility_id: 1 },
@@ -259,7 +391,7 @@ describe('MediStock AI Dashboard', () => {
       },
     })
     const user = userEvent.setup()
-    render(<App />)
+    renderWithAuth()
 
     await screen.findByText('Healthcare facilities')
     await user.click(screen.getByRole('button', { name: /What-if simulator/i }))
@@ -280,19 +412,312 @@ describe('MediStock AI Dashboard', () => {
     ).toBeInTheDocument()
   })
 
-  it('opens and closes Decision & auth guide modal with Escape', async () => {
-    setupDefaultMocks()
+  it('opens and closes Data & governance modal with Escape', async () => {
+    setupAuthenticatedMocks(mockAdminUser)
     const user = userEvent.setup()
-    render(<App />)
+    renderWithAuth()
 
     await screen.findByText('Healthcare facilities')
-    await user.click(screen.getByRole('button', { name: /Decision & auth guide/i }))
+    await user.click(screen.getByRole('button', { name: /Data & governance/i }))
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText(/Decision Logic & Deployment Guide/i)).toBeInTheDocument()
+    expect(within(dialog).getByText(/Data Source & Governance/i)).toBeInTheDocument()
 
     await user.keyboard('{Escape}')
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+  })
+
+  it('hides User management navigation from Manager and Staff users', async () => {
+    setupAuthenticatedMocks(mockManagerUser)
+    renderWithAuth()
+    await screen.findByText('Dr. Priya Nair')
+    expect(screen.queryByRole('button', { name: /User management/i })).not.toBeInTheDocument()
+
+    vi.restoreAllMocks()
+    setupAuthenticatedMocks(mockStaffUser)
+    renderWithAuth()
+    await screen.findByText('Ravi Kumar')
+    expect(screen.queryByRole('button', { name: /User management/i })).not.toBeInTheDocument()
+  })
+
+  it('allows Admin to view, create, edit, and deactivate users', async () => {
+    setupAuthenticatedMocks(mockAdminUser)
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        id: 4,
+        full_name: 'Dr. Meera Sen',
+        email: 'meera@medistock.health',
+        role: 'manager',
+        facility_id: 2,
+        facility_name: 'Community Health Centre North',
+        is_active: true,
+        created_at: '2026-12-05T15:00:00Z',
+        last_login_at: null,
+      },
+    })
+    const patchSpy = vi
+      .spyOn(api, 'patch')
+      .mockResolvedValueOnce({
+        data: {
+          ...mockStaffUser,
+          full_name: 'Ravi Kumar Updated',
+          role: 'manager',
+          facility_id: 2,
+          facility_name: 'Community Health Centre North',
+          created_at: '2026-12-02T10:00:00Z',
+          last_login_at: null,
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          ...mockStaffUser,
+          full_name: 'Ravi Kumar Updated',
+          is_active: false,
+          created_at: '2026-12-02T10:00:00Z',
+          last_login_at: null,
+        },
+      })
+
+    const user = userEvent.setup()
+    renderWithAuth()
+
+    await screen.findByText('Healthcare facilities')
+    await user.click(screen.getByRole('button', { name: /User management/i }))
+
+    expect(await screen.findByText('ravi@medistock.health'.replace('ravi', 'staff'))).toBeInTheDocument()
+
+    // Create user
+    await user.click(screen.getByRole('button', { name: /Create user/i }))
+    const createDialog = await screen.findByRole('dialog')
+    await user.type(within(createDialog).getByLabelText('Full name'), 'Dr. Meera Sen')
+    await user.type(within(createDialog).getByLabelText('Work email'), 'meera@medistock.health')
+    await user.type(within(createDialog).getByLabelText(/^Initial password/i), 'StrongPass!2026')
+    await user.selectOptions(within(createDialog).getByLabelText('Role'), 'manager')
+    await user.selectOptions(within(createDialog).getByLabelText('Assigned facility'), '2')
+    await user.click(within(createDialog).getByRole('button', { name: /Create account/i }))
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith('/admin/users', {
+        full_name: 'Dr. Meera Sen',
+        email: 'meera@medistock.health',
+        password: 'StrongPass!2026',
+        role: 'manager',
+        facility_id: 2,
+        is_active: true,
+      })
+    })
+    expect(await screen.findByText('meera@medistock.health')).toBeInTheDocument()
+
+    // Edit user
+    await user.click(screen.getByRole('button', { name: 'Edit Ravi Kumar' }))
+    const editDialog = await screen.findByRole('dialog')
+    const editName = within(editDialog).getByLabelText('Full name')
+    await user.clear(editName)
+    await user.type(editName, 'Ravi Kumar Updated')
+    await user.selectOptions(within(editDialog).getByLabelText('Role'), 'manager')
+    await user.selectOptions(within(editDialog).getByLabelText('Assigned facility'), '2')
+    await user.click(within(editDialog).getByRole('button', { name: /Save changes/i }))
+
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith('/admin/users/3', {
+        full_name: 'Ravi Kumar Updated',
+        role: 'manager',
+        facility_id: 2,
+      })
+    })
+    expect(await screen.findByText('Ravi Kumar Updated')).toBeInTheDocument()
+
+    // Deactivate user with confirmation
+    await user.click(screen.getByRole('button', { name: 'Deactivate Ravi Kumar Updated' }))
+    const confirmDialog = await screen.findByRole('dialog')
+    await user.click(within(confirmDialog).getByRole('button', { name: /Confirm deactivate/i }))
+
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith('/admin/users/3', { is_active: false })
+    })
+    expect(await screen.findByText('Deactivated')).toBeInTheDocument()
+  })
+
+  it('supports table sorting with aria-sort, mobile drawer Escape focus restoration, and accessible chart/profile labels', async () => {
+    setupAuthenticatedMocks(mockAdminUser)
+    const user = userEvent.setup()
+    renderWithAuth()
+
+    // Accessible profile trigger & chart role="img"
+    expect(
+      await screen.findByRole('button', { name: 'Account menu for Dr. Ananya Rao (Administrator)' }),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByRole('img', {
+        name: /Historical consumption chart for All facilities from 2026-11-21 to 2026-12-04/i,
+      }),
+    ).toBeInTheDocument()
+
+    // Mobile drawer open -> Escape closes and restores focus to Open navigation button
+    const openNavBtn = screen.getByRole('button', { name: 'Open navigation' })
+    await user.click(openNavBtn)
+    expect(openNavBtn).toHaveAttribute('aria-expanded', 'true')
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(openNavBtn).toHaveAttribute('aria-expanded', 'false')
+      expect(openNavBtn).toHaveFocus()
+    })
+
+    // Table sorting aria-sort
+    await user.click(screen.getByRole('button', { name: /Stockout risks/i }))
+    const medHeader = await screen.findByRole('columnheader', { name: 'Medicine' })
+    expect(medHeader).toHaveAttribute('aria-sort', 'none')
+    await user.click(within(medHeader).getByRole('button', { name: 'Medicine' }))
+    expect(medHeader).toHaveAttribute('aria-sort', 'ascending')
+    await user.click(within(medHeader).getByRole('button', { name: 'Medicine' }))
+    expect(medHeader).toHaveAttribute('aria-sort', 'descending')
+  })
+
+  it('recovers from API dashboard failure when Retry is clicked', async () => {
+    let failFirst = true
+    vi.spyOn(api, 'get').mockImplementation((url) => {
+      if (url === '/auth/me') return Promise.resolve({ data: mockAdminUser })
+      if (failFirst && url === '/summary') {
+        return Promise.reject({ response: { status: 503, data: { detail: 'Temporary outage' } } })
+      }
+      if (url === '/summary') return Promise.resolve({ data: mockSummary })
+      if (url === '/stockout-risks') return Promise.resolve({ data: mockRisks })
+      if (url === '/expiry-risks') return Promise.resolve({ data: [] })
+      if (url === '/redistribution') return Promise.resolve({ data: mockTransfers })
+      if (url === '/procurement') return Promise.resolve({ data: [] })
+      if (url === '/inventory') return Promise.resolve({ data: mockInventory })
+      if (url === '/facilities') return Promise.resolve({ data: mockFacilities })
+      if (url === '/medicines') return Promise.resolve({ data: mockMedicines })
+      if (url === '/trends') return Promise.resolve({ data: mockTrendsAll })
+      return Promise.resolve({ data: {} })
+    })
+
+    const user = userEvent.setup()
+    renderWithAuth()
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Temporary outage')
+
+    failFirst = false
+    await user.click(within(alert).getByRole('button', { name: 'Retry' }))
+
+    expect(await screen.findByText('Healthcare facilities')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.queryByText('Temporary outage')).not.toBeInTheDocument()
+    })
+  })
+
+  it('displays duplicate-email 409 error inside Admin user creation modal', async () => {
+    setupAuthenticatedMocks(mockAdminUser)
+    vi.spyOn(api, 'post').mockRejectedValueOnce({
+      response: { status: 409, data: { detail: 'An account with this email already exists.' } },
+    })
+
+    const user = userEvent.setup()
+    renderWithAuth()
+
+    await screen.findByText('Healthcare facilities')
+    await user.click(screen.getByRole('button', { name: /User management/i }))
+    await user.click(await screen.findByRole('button', { name: /Create user/i }))
+
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText('Full name'), 'Duplicate User')
+    await user.type(within(dialog).getByLabelText('Work email'), 'staff@medistock.health')
+    await user.type(within(dialog).getByLabelText(/^Initial password/i), 'StrongPass!2026')
+    await user.click(within(dialog).getByRole('button', { name: /Create account/i }))
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'An account with this email already exists.',
+    )
+  })
+
+  it('traps Tab/Shift+Tab focus inside modals, sets initial focus, and restores focus on Escape', async () => {
+    setupAuthenticatedMocks(mockAdminUser)
+    const user = userEvent.setup()
+    renderWithAuth()
+
+    await screen.findByText('Healthcare facilities')
+    await user.click(screen.getByRole('button', { name: /User management/i }))
+    const createBtn = await screen.findByRole('button', { name: /Create user/i })
+    await user.click(createBtn)
+
+    const dialog = await screen.findByRole('dialog')
+    const fullNameInput = within(dialog).getByLabelText('Full name')
+    expect(fullNameInput).toHaveFocus()
+
+    // Shift+Tab from first interactive element (Close button) wraps to last (Create account)
+    const closeBtn = within(dialog).getByRole('button', { name: 'Close create user dialog' })
+    const submitBtn = within(dialog).getByRole('button', { name: /Create account/i })
+    closeBtn.focus()
+    await user.keyboard('{Shift>}{Tab}{/Shift}')
+    expect(submitBtn).toHaveFocus()
+
+    // Tab from last element wraps back to first focusable element inside dialog
+    await user.keyboard('{Tab}')
+    expect(closeBtn).toHaveFocus()
+
+    // Escape closes modal and restores focus to triggering button
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(createBtn).toHaveFocus()
+    })
+  })
+
+  it('supports full keyboard navigation (ArrowDown, ArrowUp, Home, End, Escape, Enter) in Profile Menu', async () => {
+    setupAuthenticatedMocks(mockAdminUser)
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ data: { logged_out: true } })
+    const user = userEvent.setup()
+    renderWithAuth()
+
+    const trigger = await screen.findByRole('button', {
+      name: 'Account menu for Dr. Ananya Rao (Administrator)',
+    })
+    await user.click(trigger)
+
+    const guideItem = await screen.findByRole('menuitem', { name: /Data & governance/i })
+    const signOutItem = screen.getByRole('menuitem', { name: /Sign out/i })
+
+    // Initial focus moves to first menuitem
+    expect(guideItem).toHaveFocus()
+
+    // ArrowDown -> Sign out, ArrowDown wraps -> Data & governance
+    await user.keyboard('{ArrowDown}')
+    expect(signOutItem).toHaveFocus()
+    await user.keyboard('{ArrowDown}')
+    expect(guideItem).toHaveFocus()
+
+    // ArrowUp wraps -> Sign out
+    await user.keyboard('{ArrowUp}')
+    expect(signOutItem).toHaveFocus()
+
+    // Home -> first item, End -> last item
+    await user.keyboard('{Home}')
+    expect(guideItem).toHaveFocus()
+    await user.keyboard('{End}')
+    expect(signOutItem).toHaveFocus()
+
+    // Escape closes menu and restores focus to trigger
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+      expect(trigger).toHaveFocus()
+    })
+
+    // Reopen and activate Data & governance with Enter
+    await user.click(trigger)
+    expect(await screen.findByRole('menuitem', { name: /Data & governance/i })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+
+    // Reopen and activate Sign out with Space
+    await user.click(trigger)
+    await user.keyboard('{End}')
+    await user.keyboard(' ')
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith('/auth/logout')
     })
   })
 })

@@ -16,17 +16,16 @@ def _stock(inv: Inventory, today: date) -> int:
     return sum(b.quantity for b in inv.batches if b.expiry_date >= today and b.quantity > 0)
 
 
-def _load_inventories(db: Session) -> list[Inventory]:
+def _load_inventories(db: Session, facility_id: int | None = None) -> list[Inventory]:
     """Eagerly load inventories with facility, medicine, and batch relationships."""
-    return (
-        db.query(Inventory)
-        .options(
-            joinedload(Inventory.facility),
-            joinedload(Inventory.medicine),
-            selectinload(Inventory.batches),
-        )
-        .all()
+    query = db.query(Inventory).options(
+        joinedload(Inventory.facility),
+        joinedload(Inventory.medicine),
+        selectinload(Inventory.batches),
     )
+    if facility_id is not None:
+        query = query.filter(Inventory.facility_id == facility_id)
+    return query.all()
 
 
 def _load_recent_consumption(
@@ -87,10 +86,15 @@ def stockout_analysis(
     extra_delay: int = 0,
     inventories: list[Inventory] | None = None,
     consumption_map: dict[int, list[float]] | None = None,
+    facility_id: int | None = None,
 ) -> list[dict]:
     """Compute stockout risk, days of cover, and projected stockout date per facility-medicine."""
     today = date.today()
-    inv_list = inventories if inventories is not None else _load_inventories(db)
+    inv_list = (
+        inventories
+        if inventories is not None
+        else _load_inventories(db, facility_id=facility_id)
+    )
     if consumption_map is None:
         consumption_map = _load_recent_consumption(db, [inv.id for inv in inv_list])
 
@@ -185,10 +189,15 @@ def expiry_analysis(
     db: Session,
     inventories: list[Inventory] | None = None,
     consumption_map: dict[int, list[float]] | None = None,
+    facility_id: int | None = None,
 ) -> list[dict]:
     """Identify batches that are expired, near-expiry, or unlikely to be consumed before expiry."""
     today = date.today()
-    inv_list = inventories if inventories is not None else _load_inventories(db)
+    inv_list = (
+        inventories
+        if inventories is not None
+        else _load_inventories(db, facility_id=facility_id)
+    )
     if consumption_map is None:
         consumption_map = _load_recent_consumption(db, [inv.id for inv in inv_list])
 
@@ -442,6 +451,8 @@ def procurement_analysis(
     inv_map = {inv.id: inv for inv in inv_list}
     transfer_inbound: dict[int, int] = defaultdict(int)
     for proposal in proposals:
+        if proposal.get("status") == "rejected":
+            continue
         transfer_inbound[proposal["receiver_inventory_id"]] += proposal["quantity"]
 
     results = []

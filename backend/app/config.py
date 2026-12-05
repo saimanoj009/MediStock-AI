@@ -1,3 +1,4 @@
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -6,10 +7,37 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
-    api_auth_token: str = ""
+
+    # Authentication & session settings
+    jwt_secret_key: str = ""
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 480
+    session_cookie_name: str = "medistock_session"
+    csrf_cookie_name: str = "medistock_csrf"
+    cookie_secure: bool = False
+    cookie_samesite: str = "lax"
+
+    # Optional one-time administrator bootstrap from environment
+    bootstrap_admin_email: str = ""
+    bootstrap_admin_password: str = ""
+    bootstrap_admin_name: str = "System Administrator"
+
+    # Rate limits
     rate_limit_insights_per_min: int = 15
     rate_limit_simulate_per_min: int = 30
+    rate_limit_login_per_min: int = 10
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    @model_validator(mode="after")
+    def validate_cookie_policy(self):
+        samesite = self.cookie_samesite.strip().lower()
+        if samesite not in ("lax", "strict", "none"):
+            raise ValueError("COOKIE_SAMESITE must be one of: lax, strict, none.")
+        if samesite == "none" and not self.cookie_secure:
+            raise ValueError("COOKIE_SECURE must be true when COOKIE_SAMESITE is 'none'.")
+        self.cookie_samesite = samesite
+        return self
 
     @property
     def allowed_origins(self) -> list[str]:

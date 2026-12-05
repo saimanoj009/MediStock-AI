@@ -1,11 +1,66 @@
 import axios from 'axios'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api'
+const CSRF_COOKIE_NAME = 'medistock_csrf'
 
 export const api = axios.create({
   baseURL: API_BASE,
   timeout: 12000,
+  withCredentials: true,
 })
+
+function readCookie(name) {
+  if (typeof document === 'undefined') return ''
+  const match = document.cookie
+    .split('; ')
+    .find((row) => row.startsWith(`${name}=`))
+  return match ? decodeURIComponent(match.split('=').slice(1).join('=')) : ''
+}
+
+let onUnauthorized = null
+export function setUnauthorizedHandler(handler) {
+  onUnauthorized = handler
+}
+
+api.interceptors.request.use((config) => {
+  const method = (config.method || 'get').toLowerCase()
+  if (['post', 'put', 'patch', 'delete'].includes(method)) {
+    const csrfToken = readCookie(CSRF_COOKIE_NAME)
+    if (csrfToken) {
+      config.headers = config.headers || {}
+      config.headers['X-CSRF-Token'] = csrfToken
+    }
+  }
+  return config
+})
+
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status
+    const url = error?.config?.url || ''
+    const isAuthProbe = url.includes('/auth/login') || url.includes('/auth/me')
+    if (status === 401 && !isAuthProbe && typeof onUnauthorized === 'function') {
+      onUnauthorized()
+    }
+    return Promise.reject(error)
+  },
+)
+
+export async function loginApi(email, password) {
+  const response = await api.post('/auth/login', { email, password })
+  return response.data
+}
+
+export async function logoutApi() {
+  const response = await api.post('/auth/logout')
+  return response.data
+}
+
+export async function fetchMe() {
+  const response = await api.get('/auth/me')
+  return response.data
+}
 
 export async function fetchDashboardData() {
   const [summary, risks, expiry, transfers, procurement, inventory, facilities, medicines] =
@@ -57,21 +112,25 @@ export async function runSimulation(payload) {
   return response.data
 }
 
-export async function submitTransferDecision(
-  proposalId,
-  decision,
-  reviewer = 'Demo reviewer',
-  notes = null,
-  authToken = '',
-) {
-  const headers = {}
-  if (authToken && authToken.trim()) {
-    headers.Authorization = `Bearer ${authToken.trim()}`
-  }
-  const response = await api.post(
-    `/transfers/${encodeURIComponent(proposalId)}/decision`,
-    { decision, reviewer, notes },
-    { headers },
-  )
+export async function submitTransferDecision(proposalId, decision, notes = null) {
+  const response = await api.post(`/transfers/${encodeURIComponent(proposalId)}/decision`, {
+    decision,
+    notes,
+  })
+  return response.data
+}
+
+export async function fetchAdminUsers() {
+  const response = await api.get('/admin/users')
+  return response.data
+}
+
+export async function createAdminUser(payload) {
+  const response = await api.post('/admin/users', payload)
+  return response.data
+}
+
+export async function updateAdminUser(userId, payload) {
+  const response = await api.patch(`/admin/users/${Number(userId)}`, payload)
   return response.data
 }

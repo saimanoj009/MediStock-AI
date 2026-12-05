@@ -157,7 +157,7 @@ export function ExpiryPage({ rows, facilities, medicines }) {
   )
 }
 
-export function TransfersPage({ rows, facilities, medicines, decide, pendingId }) {
+export function TransfersPage({ rows, facilities, medicines, decide, pendingId, canApprove = true }) {
   const [query, setQuery] = useState('')
   const [facility, setFacility] = useState('all')
   const [medicine, setMedicine] = useState('all')
@@ -222,6 +222,9 @@ export function TransfersPage({ rows, facilities, medicines, decide, pendingId }
                     {r.reviewer && <small className="muted">by {r.reviewer}</small>}
                   </div>
                 )
+              }
+              if (!canApprove) {
+                return <span className="muted">Read-only · Manager approval required</span>
               }
               const isBusy = pendingId === r.id
               return (

@@ -313,3 +313,82 @@ def test_trends_analysis_date_ranges_facility_filter_and_empty_data(isolated_db)
     assert f1_30["facility_name"] == "TrendF1"
     assert f1_30["total_consumed"] == 22.0
     assert f1_30["current_usable_stock"] == 50
+
+
+def test_procurement_excludes_rejected_proposals_and_includes_proposed_or_approved(isolated_db):
+    db, *_ = isolated_db
+    today = date.today()
+    f, m = _create_facility_and_medicine(db, "RejProc")
+    inv = Inventory(
+        facility_id=f.id,
+        medicine_id=m.id,
+        daily_consumption=10.0,
+        lead_time_days=5,
+        safety_buffer_days=3,
+        inbound_qty=0,
+    )
+    db.add(inv)
+    db.flush()
+    db.add(Batch(inventory_id=inv.id, batch_code="RP1", quantity=20, expiry_date=today + timedelta(days=60)))
+    db.commit()
+
+    # Required = 10 * 8 = 80, usable = 20 -> gross gap = 60
+    rejected_proposal = {
+        "receiver_inventory_id": inv.id,
+        "quantity": 25,
+        "status": "rejected",
+    }
+    proc_rejected = procurement_analysis(db, proposals=[rejected_proposal])
+    assert proc_rejected[0]["proposed_transfer_inbound"] == 0
+    assert proc_rejected[0]["recommended_quantity"] == 60
+
+    proposed_proposal = {
+        "receiver_inventory_id": inv.id,
+        "quantity": 25,
+        "status": "proposed",
+    }
+    proc_proposed = procurement_analysis(db, proposals=[proposed_proposal])
+    assert proc_proposed[0]["proposed_transfer_inbound"] == 25
+    assert proc_proposed[0]["recommended_quantity"] == 35
+
+    approved_proposal = {
+        "receiver_inventory_id": inv.id,
+        "quantity": 25,
+        "status": "approved",
+    }
+    proc_approved = procurement_analysis(db, proposals=[approved_proposal])
+    assert proc_approved[0]["proposed_transfer_inbound"] == 25
+    assert proc_approved[0]["recommended_quantity"] == 35
+
+
+def test_extreme_inventory_values_and_negative_batch_quantities(isolated_db):
+    db, *_ = isolated_db
+    today = date.today()
+    f, m = _create_facility_and_medicine(db, "Extreme")
+    inv = Inventory(
+        facility_id=f.id,
+        medicine_id=m.id,
+        daily_consumption=10.0,
+        lead_time_days=0,
+        safety_buffer_days=0,
+    )
+    db.add(inv)
+    db.flush()
+    db.add_all([
+        Batch(inventory_id=inv.id, batch_code="NEG", quantity=-15, expiry_date=today + timedelta(days=30)),
+        Batch(inventory_id=inv.id, batch_code="POS", quantity=20, expiry_date=today + timedelta(days=30)),
+    ])
+    db.commit()
+    db.refresh(inv)
+
+    assert _stock(inv, today) == 20
+    exp = expiry_analysis(db)
+    assert all(e["batch_code"] != "NEG" for e in exp)
+
+    low_mult = stockout_analysis(db, multiplier=0.1)[0]
+    high_mult = stockout_analysis(db, multiplier=5.0)[0]
+    assert low_mult["daily_demand"] == 1.0
+    assert low_mult["days_of_cover"] == 20.0
+    assert high_mult["daily_demand"] == 50.0
+    assert high_mult["days_of_cover"] == 0.4
+    assert high_mult["risk"] == "critical"

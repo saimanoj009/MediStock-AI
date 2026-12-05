@@ -47,6 +47,7 @@ def client(isolated_db, monkeypatch):
     main_module.app.dependency_overrides[get_db] = override_get_db
     main_module.insights_limiter.reset()
     main_module.simulate_limiter.reset()
+    main_module.login_limiter.reset()
     with TestClient(main_module.app) as test_client:
         yield test_client
     main_module.app.dependency_overrides.clear()

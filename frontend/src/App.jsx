@@ -6,15 +6,18 @@ import {
   Bell,
   Bot,
   CalendarClock,
+  ChevronDown,
   ChevronRight,
   CircleHelp,
   HeartPulse,
   LayoutDashboard,
+  LogOut,
   Menu,
   Package,
   RefreshCw,
   ShieldCheck,
   ShoppingCart,
+  Users,
   X,
 } from 'lucide-react'
 import {
@@ -23,7 +26,10 @@ import {
   runSimulation as runSimulationApi,
   submitTransferDecision,
 } from './api'
+import AdminUsersPage from './components/AdminUsersPage'
+import LoginPage from './components/LoginPage'
 import Overview from './components/Overview'
+import { ModalDialog } from './components/ui'
 import {
   AssistantPage,
   ExpiryPage,
@@ -33,19 +39,40 @@ import {
   Simulator,
   TransfersPage,
 } from './components/Views'
+import { useAuth } from './context/AuthContext'
 
-const navItems = [
+const OPERATIONS_NAV = [
   ['Overview', LayoutDashboard],
   ['Inventory', Package],
   ['Stockout risks', AlertTriangle],
   ['Expiry intelligence', CalendarClock],
   ['Redistribution', ArrowLeftRight],
   ['Procurement', ShoppingCart],
+]
+
+const INTELLIGENCE_NAV = [
   ['AI decision center', Bot],
   ['What-if simulator', Activity],
 ]
 
+const ROLE_LABELS = {
+  admin: 'Administrator',
+  manager: 'Hospital Manager',
+  staff: 'Staff',
+}
+
+function getInitials(name) {
+  if (!name) return 'U'
+  return name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0].toUpperCase())
+    .join('')
+}
+
 export default function App() {
+  const { user, hydrating, logout, isAdmin, canApproveTransfers } = useAuth()
   const [page, setPage] = useState('Overview')
   const [data, setData] = useState({
     summary: null,
@@ -69,14 +96,18 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [pendingDecisionId, setPendingDecisionId] = useState(null)
   const [mobileNav, setMobileNav] = useState(false)
+  const [profileOpen, setProfileOpen] = useState(false)
   const [guideOpen, setGuideOpen] = useState(false)
-  const [authToken, setAuthToken] = useState('')
   const [toast, setToast] = useState('')
 
   const closeDrawerRef = useRef(null)
   const openDrawerRef = useRef(null)
+  const profileWrapRef = useRef(null)
+  const profileTriggerRef = useRef(null)
+  const profileMenuRef = useRef(null)
 
   const load = useCallback(async () => {
+    if (!user) return
     setLoading(true)
     setError('')
     try {
@@ -99,11 +130,26 @@ export default function App() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [user])
 
   useEffect(() => {
-    load()
-  }, [load])
+    if (user) {
+      load()
+    } else {
+      setData({
+        summary: null,
+        risks: [],
+        expiry: [],
+        transfers: [],
+        procurement: [],
+        inventory: [],
+      })
+      setInsight(null)
+      setSimulation(null)
+      setProfileOpen(false)
+      setPage('Overview')
+    }
+  }, [user, load])
 
   useEffect(() => {
     if (!toast) return undefined
@@ -118,19 +164,74 @@ export default function App() {
   }, [mobileNav])
 
   useEffect(() => {
+    if (profileOpen) {
+      const firstItem = profileMenuRef.current?.querySelector('[role="menuitem"]')
+      firstItem?.focus()
+    }
+  }, [profileOpen])
+
+  useEffect(() => {
     function handleKeyDown(e) {
       if (e.key === 'Escape') {
-        if (guideOpen) {
-          setGuideOpen(false)
-        } else if (mobileNav) {
+        if (profileOpen) {
+          setProfileOpen(false)
+          profileTriggerRef.current?.focus()
+        } else if (mobileNav && !guideOpen) {
           setMobileNav(false)
           openDrawerRef.current?.focus()
         }
       }
     }
+    function handleClickOutside(e) {
+      if (profileWrapRef.current && !profileWrapRef.current.contains(e.target)) {
+        setProfileOpen(false)
+      }
+    }
     window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [mobileNav, guideOpen])
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+      document.removeEventListener('mousedown', handleClickOutside)
+    }
+  }, [mobileNav, guideOpen, profileOpen])
+
+  function handleProfileMenuKeyDown(e) {
+    const items = Array.from(profileMenuRef.current?.querySelectorAll('[role="menuitem"]') || [])
+    if (items.length === 0) return
+    const currentIndex = items.indexOf(document.activeElement)
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      items[(currentIndex + 1) % items.length].focus()
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      items[(currentIndex - 1 + items.length) % items.length].focus()
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      items[0].focus()
+    } else if (e.key === 'End') {
+      e.preventDefault()
+      items[items.length - 1].focus()
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      setProfileOpen(false)
+      profileTriggerRef.current?.focus()
+    }
+  }
+
+  if (hydrating) {
+    return (
+      <div className="session-loading" role="status">
+        <div className="spinner" aria-hidden="true" />
+        <span>Verifying clinical session…</span>
+      </div>
+    )
+  }
+
+  if (!user) {
+    return <LoginPage />
+  }
 
   async function handleLoadInsight() {
     setBusy(true)
@@ -159,7 +260,7 @@ export default function App() {
   async function handleDecide(id, decision) {
     setPendingDecisionId(id)
     try {
-      const res = await submitTransferDecision(id, decision, 'Demo reviewer', null, authToken)
+      const res = await submitTransferDecision(id, decision, null)
       setData((prev) => ({
         ...prev,
         transfers: prev.transfers.map((t) =>
@@ -184,6 +285,31 @@ export default function App() {
 
   const s = data.summary || {}
   const riskCount = (data.risks || []).filter((r) => ['critical', 'high'].includes(r.risk)).length
+  const roleLabel = ROLE_LABELS[user.role] || user.role
+  const initials = getInitials(user.full_name)
+
+  function renderNavButton([label, Icon]) {
+    return (
+      <button
+        type="button"
+        key={label}
+        className={`nav-item ${page === label ? 'active' : ''}`}
+        aria-current={page === label ? 'page' : undefined}
+        onClick={() => {
+          setPage(label)
+          setMobileNav(false)
+        }}
+      >
+        <Icon size={18} aria-hidden="true" />
+        <span>{label}</span>
+        {label === 'Stockout risks' && riskCount > 0 && (
+          <b className="nav-count" aria-label={`${riskCount} high priority risks`}>
+            {riskCount}
+          </b>
+        )}
+      </button>
+    )
+  }
 
   return (
     <div className="app-shell">
@@ -201,13 +327,13 @@ export default function App() {
       <aside className={`sidebar ${mobileNav ? 'open' : ''}`} aria-label="Sidebar navigation">
         <div className="brand">
           <div className="brand-mark" aria-hidden="true">
-            <HeartPulse size={22} />
+            <HeartPulse size={21} />
           </div>
           <div>
             <strong>
               MediStock<span> AI</span>
             </strong>
-            <small>SUPPLY INTELLIGENCE</small>
+            <small>Supply Intelligence</small>
           </div>
           <button
             ref={closeDrawerRef}
@@ -224,31 +350,27 @@ export default function App() {
         </div>
 
         <div className="workspace">
-          <div className="workspace-dot" aria-hidden="true" /> DEMO NETWORK
+          <div className="workspace-dot" aria-hidden="true" />
+          <span>{user.facility_name ? user.facility_name : 'Network Operations'}</span>
         </div>
 
-        <div className="nav-label">WORKSPACE</div>
         <nav aria-label="Main navigation">
-          {navItems.map(([label, Icon]) => (
-            <button
-              type="button"
-              key={label}
-              className={`nav-item ${page === label ? 'active' : ''}`}
-              aria-current={page === label ? 'page' : undefined}
-              onClick={() => {
-                setPage(label)
-                setMobileNav(false)
-              }}
-            >
-              <Icon size={18} aria-hidden="true" />
-              <span>{label}</span>
-              {label === 'Stockout risks' && riskCount > 0 && (
-                <b className="nav-count" aria-label={`${riskCount} high priority risks`}>
-                  {riskCount}
-                </b>
-              )}
-            </button>
-          ))}
+          <div className="nav-section">
+            <div className="nav-label">Operations</div>
+            {OPERATIONS_NAV.map(renderNavButton)}
+          </div>
+
+          <div className="nav-section">
+            <div className="nav-label">Intelligence</div>
+            {INTELLIGENCE_NAV.map(renderNavButton)}
+          </div>
+
+          {isAdmin && (
+            <div className="nav-section">
+              <div className="nav-label">Administration</div>
+              {renderNavButton(['User management', Users])}
+            </div>
+          )}
         </nav>
 
         <div className="sidebar-bottom">
@@ -268,17 +390,8 @@ export default function App() {
             }}
           >
             <CircleHelp size={18} aria-hidden="true" />
-            <span>Decision &amp; auth guide</span>
+            <span>Data &amp; governance</span>
           </button>
-          <div className="user-row">
-            <div className="avatar" aria-hidden="true">
-              DM
-            </div>
-            <div>
-              <b>Demo Manager</b>
-              <small>Network administrator</small>
-            </div>
-          </div>
         </div>
       </aside>
 
@@ -295,14 +408,12 @@ export default function App() {
             <Menu aria-hidden="true" />
           </button>
           <div className="breadcrumbs">
-            Workspace <ChevronRight size={14} aria-hidden="true" /> <b>{page}</b>
+            MediStock AI <ChevronRight size={14} aria-hidden="true" /> <b>{page}</b>
           </div>
+
           <div className="top-actions">
-            <span className="live-status">
-              <i aria-hidden="true" /> Synthetic demo data
-            </span>
             <button type="button" className="icon-btn" onClick={load} aria-label="Refresh data">
-              <RefreshCw size={17} aria-hidden="true" />
+              <RefreshCw size={16} aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -310,11 +421,71 @@ export default function App() {
               onClick={() => setPage('Stockout risks')}
               aria-label={`View ${riskCount} high-priority stockout alerts`}
             >
-              <Bell size={17} aria-hidden="true" />
+              <Bell size={16} aria-hidden="true" />
               {riskCount > 0 && <i aria-hidden="true" />}
             </button>
-            <div className="avatar" aria-hidden="true">
-              DM
+
+            <div className="profile-menu-wrap" ref={profileWrapRef}>
+              <button
+                ref={profileTriggerRef}
+                type="button"
+                className="profile-trigger"
+                aria-label={`Account menu for ${user.full_name} (${roleLabel})`}
+                aria-haspopup="menu"
+                aria-expanded={profileOpen}
+                onClick={() => setProfileOpen((prev) => !prev)}
+              >
+                <div className="avatar" aria-hidden="true">
+                  {initials}
+                </div>
+                <div className="profile-trigger-text">
+                  <b>{user.full_name}</b>
+                  <small>{roleLabel}</small>
+                </div>
+                <ChevronDown size={14} aria-hidden="true" />
+              </button>
+
+              {profileOpen && (
+                <div
+                  className="profile-dropdown"
+                  role="menu"
+                  aria-label="User account actions"
+                  ref={profileMenuRef}
+                  onKeyDown={handleProfileMenuKeyDown}
+                >
+                  <div className="profile-dropdown-header">
+                    <b>{user.full_name}</b>
+                    <span>{user.email}</span>
+                    <span className="badge healthy">{roleLabel}</span>
+                  </div>
+                  <div className="profile-meta-row">
+                    <span>Facility scope</span>
+                    <strong>{user.facility_name || 'All facilities'}</strong>
+                  </div>
+                  <div className="profile-dropdown-actions">
+                    <button
+                      type="button"
+                      className="dropdown-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileOpen(false)
+                        setGuideOpen(true)
+                      }}
+                    >
+                      <CircleHelp size={15} aria-hidden="true" /> Data &amp; governance
+                    </button>
+                    <button
+                      type="button"
+                      className="dropdown-item danger"
+                      role="menuitem"
+                      onClick={logout}
+                      aria-label="Sign out"
+                    >
+                      <LogOut size={15} aria-hidden="true" /> Sign out
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </header>
@@ -332,12 +503,14 @@ export default function App() {
 
           <div className="page-heading">
             <div>
-              <div className="eyebrow">HEALTHCARE SUPPLY NETWORK / INDIA</div>
+              <div className="eyebrow">
+                {user.facility_name ? user.facility_name : 'Healthcare Supply Network'}
+              </div>
               <h1>{page}</h1>
               <p>
                 {page === 'Overview'
-                  ? 'A clear view of medicine availability, emerging risks and recommended actions.'
-                  : 'Monitor network-wide medicine supply and operational decisions.'}
+                  ? 'Operational visibility into medicine availability, emerging stockout risks, and redistribution.'
+                  : 'Monitor facility-scoped medicine supply, explainable risk drivers, and audit-logged decisions.'}
               </p>
             </div>
             <div className="heading-actions">
@@ -385,6 +558,7 @@ export default function App() {
                   medicines={medicines}
                   decide={handleDecide}
                   pendingId={pendingDecisionId}
+                  canApprove={canApproveTransfers}
                 />
               )}
               {page === 'Procurement' && (
@@ -407,70 +581,52 @@ export default function App() {
                   busy={busy}
                 />
               )}
+              {page === 'User management' && <AdminUsersPage facilities={facilities} />}
             </>
           )}
 
           <footer>
-            <span>© 2026 MediStock AI · Prototype using synthetic data</span>
-            <span>Built for transparent, human-reviewed supply decisions</span>
+            <span>© 2026 MediStock AI · Healthcare Supply Intelligence</span>
+            <span>Transparent, human-reviewed operational decision support</span>
           </footer>
         </section>
       </main>
 
-      {guideOpen && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="guide-title"
-        >
-          <div className="modal-card card">
-            <div className="panel-head">
-              <div>
-                <h2 id="guide-title">Decision Logic &amp; Deployment Guide</h2>
-                <p>Transparent rules and authentication configuration</p>
-              </div>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="Close guide"
-                onClick={() => setGuideOpen(false)}
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
-            </div>
-            <ul className="guide-list">
-              <li>
-                <b>Stockout risk:</b> Excludes expired batches; blends 14-day consumption (70%) with
-                baseline (30%) and compares days of cover against lead time + safety buffer.
-              </li>
-              <li>
-                <b>Redistribution:</b> Preserves donor safety-stock floor, prevents batch
-                double-allocation, and enforces transit + 7-day expiry buffer.
-              </li>
-              <li>
-                <b>Authentication:</b> Set <code>API_AUTH_TOKEN</code> on the backend for protected
-                deployments. Never embed secrets in frontend <code>VITE_*</code> variables; enter a
-                session-only reviewer token below when backend auth is enabled.
-              </li>
-            </ul>
-            <div className="token-box">
-              <label className="field-label" htmlFor="session-auth-token">
-                Session reviewer token (in-memory only)
-              </label>
-              <input
-                id="session-auth-token"
-                type="password"
-                className="select full-select"
-                placeholder="Optional bearer token for transfer approvals"
-                value={authToken}
-                onChange={(e) => setAuthToken(e.target.value)}
-                autoComplete="off"
-              />
-            </div>
+      <ModalDialog
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        labelledBy="guide-title"
+      >
+        <div className="panel-head">
+          <div>
+            <h2 id="guide-title">Data Source &amp; Governance</h2>
+            <p>Transparent rules, simulated dataset disclosure, and session security</p>
           </div>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Close guide"
+            onClick={() => setGuideOpen(false)}
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
         </div>
-      )}
+        <ul className="guide-list">
+          <li>
+            <b>Simulated dataset disclosure:</b> Inventory, batch expiry, and consumption
+            records in this demonstration are synthetic healthcare data, not live hospital
+            patient or clinical records.
+          </li>
+          <li>
+            <b>Stockout &amp; redistribution rules:</b> Expired batches are excluded, donor
+            safety-stock floors are preserved, and batch double-allocation is prevented.
+          </li>
+          <li>
+            <b>Session security:</b> Authenticated via HttpOnly session cookies with CSRF
+            protection, role-based access control, and server-side session revocation.
+          </li>
+        </ul>
+      </ModalDialog>
 
       {toast && (
         <div className="toast" role="status" aria-live="polite">

@@ -1,11 +1,11 @@
 import { useEffect, useId, useState } from 'react'
 import {
-  Activity,
   AlertTriangle,
+  ArrowLeftRight,
   Building2,
+  CalendarClock,
   ChevronRight,
   Package,
-  Sparkles,
   Truck,
 } from 'lucide-react'
 import {
@@ -61,6 +61,19 @@ export default function Overview({ data, s, facilities, setPage }) {
     .filter((r) => ['critical', 'high'].includes(r.risk))
     .slice(0, 5)
 
+  const filteredExpiry = (data.expiry || [])
+    .filter((e) => trendFacility === 'all' || String(e.facility_id) === trendFacility)
+    .slice(0, 3)
+
+  const filteredTransfers = (data.transfers || [])
+    .filter(
+      (t) =>
+        trendFacility === 'all' ||
+        String(t.donor_id) === trendFacility ||
+        String(t.receiver_id) === trendFacility,
+    )
+    .slice(0, 3)
+
   const hasTrendData = Boolean(trends && trends.days_with_data > 0)
 
   return (
@@ -69,7 +82,7 @@ export default function Overview({ data, s, facilities, setPage }) {
         <Metric
           label="Healthcare facilities"
           value={s?.facility_count ?? 0}
-          sub="Connected demo facilities"
+          sub="In current access scope"
           icon={Building2}
         />
         <Metric
@@ -161,37 +174,41 @@ export default function Overview({ data, s, facilities, setPage }) {
               <Empty text="No recorded consumption data available for the selected facility and date range." />
             </div>
           ) : (
-            <div className="chart-wrap">
+            <div
+              className="chart-wrap"
+              role="img"
+              aria-label={`Historical consumption chart for ${trends.facility_name || 'All facilities'} from ${trends.start_date} to ${trends.end_date}: average ${trends.average_daily_consumption} units per day across ${trends.days_with_data} recorded days.`}
+            >
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={trends.series} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
                   <defs>
                     <linearGradient id="demandFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#315fc8" stopOpacity={0.2} />
-                      <stop offset="95%" stopColor="#315fc8" stopOpacity={0} />
+                      <stop offset="0%" stopColor="#1d4ed8" stopOpacity={0.16} />
+                      <stop offset="95%" stopColor="#1d4ed8" stopOpacity={0} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid stroke="#e5eaf2" vertical={false} />
-                  <XAxis dataKey="day" axisLine={false} tickLine={false} tick={{ fill: '#4b5565', fontSize: 12 }} />
-                  <YAxis axisLine={false} tickLine={false} tick={{ fill: '#4b5565', fontSize: 12 }} />
+                  <CartesianGrid stroke="#e2e8f0" vertical={false} />
+                  <XAxis dataKey="day" axisLine={false} tickLine={false} tick={{ fill: '#475569', fontSize: 12 }} />
+                  <YAxis axisLine={false} tickLine={false} tick={{ fill: '#475569', fontSize: 12 }} />
                   <Tooltip
                     formatter={(val, name) => [
                       val === null || val === undefined ? 'Missing data' : `${val} units`,
                       name === 'consumed_units' ? 'Recorded consumption' : 'Baseline demand',
                     ]}
-                    contentStyle={{ border: '1px solid #d7dfec', borderRadius: 10, fontSize: 12 }}
+                    contentStyle={{ border: '1px solid #cbd5e1', borderRadius: 8, fontSize: 12 }}
                   />
                   <Area
                     type="monotone"
                     dataKey="consumed_units"
-                    stroke="#315fc8"
-                    strokeWidth={2.5}
+                    stroke="#1d4ed8"
+                    strokeWidth={2.2}
                     fill="url(#demandFill)"
                     connectNulls={false}
                   />
                   <Area
                     type="monotone"
                     dataKey="baseline_daily_demand"
-                    stroke="#148066"
+                    stroke="#0f766e"
                     strokeWidth={2}
                     strokeDasharray="4 4"
                     fill="transparent"
@@ -218,7 +235,7 @@ export default function Overview({ data, s, facilities, setPage }) {
               <h2 id="priority-alerts-heading">Priority stockout alerts</h2>
               <p>
                 {trendFacility === 'all'
-                  ? 'Network-wide facilities needing attention'
+                  ? 'Facilities needing immediate attention'
                   : 'Filtered to selected facility'}
               </p>
             </div>
@@ -253,44 +270,124 @@ export default function Overview({ data, s, facilities, setPage }) {
         </section>
       </div>
 
-      <div className="bottom-grid">
-        <section className="card panel">
+      <div className="overview-secondary-grid">
+        <section className="card panel" aria-labelledby="expiry-preview-heading">
           <div className="panel-head">
             <div>
-              <h2>Network snapshot</h2>
-              <p>Current analysis coverage</p>
+              <h2 id="expiry-preview-heading">Expiry watchlist</h2>
+              <p>Near-expiry &amp; excess batches</p>
             </div>
-            <Activity size={18} className="muted" aria-hidden="true" />
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => setPage('Expiry intelligence')}
+            >
+              Details <ChevronRight size={14} aria-hidden="true" />
+            </button>
           </div>
-          <div className="snapshot-grid">
+          <div className="alert-list">
+            {filteredExpiry.length ? (
+              filteredExpiry.map((item) => (
+                <div className="alert-row" key={item.batch_id}>
+                  <div className={`alert-icon ${riskClass(item.risk)}`} aria-hidden="true">
+                    <CalendarClock size={15} />
+                  </div>
+                  <div className="alert-info">
+                    <b>
+                      {item.medicine} ({item.batch_code})
+                    </b>
+                    <span>{item.facility}</span>
+                  </div>
+                  <div className="alert-right">
+                    <Badge risk={item.risk} />
+                    <small>{item.days_to_expiry}d left</small>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <Empty text="No expiry warnings for this selection" />
+            )}
+          </div>
+        </section>
+
+        <section className="card panel" aria-labelledby="redistribution-preview-heading">
+          <div className="panel-head">
             <div>
-              <b>{s?.medicine_count ?? 0}</b>
-              <span>Medicine types</span>
+              <h2 id="redistribution-preview-heading">Redistribution queue</h2>
+              <p>Safety-stock constrained transfers</p>
             </div>
-            <div>
-              <b>{s?.inventory_records ?? 0}</b>
-              <span>Facility-stock pairs</span>
-            </div>
-            <div>
-              <b>{s?.expiry_batches ?? 0}</b>
-              <span>Expiry watch batches</span>
-            </div>
+            <button type="button" className="text-btn" onClick={() => setPage('Redistribution')}>
+              Review <ChevronRight size={14} aria-hidden="true" />
+            </button>
+          </div>
+          <div className="alert-list">
+            {filteredTransfers.length ? (
+              filteredTransfers.map((tr) => (
+                <div className="alert-row" key={tr.id}>
+                  <div className="alert-icon watch" aria-hidden="true">
+                    <ArrowLeftRight size={15} />
+                  </div>
+                  <div className="alert-info">
+                    <b>
+                      {tr.medicine} ({tr.quantity} units)
+                    </b>
+                    <span>
+                      {tr.donor} → {tr.receiver}
+                    </span>
+                  </div>
+                  <div className="alert-right">
+                    <Badge
+                      risk={
+                        tr.status === 'approved'
+                          ? 'healthy'
+                          : tr.status === 'rejected'
+                            ? 'critical'
+                            : 'watch'
+                      }
+                    >
+                      {tr.status}
+                    </Badge>
+                    <small>{tr.transit_days}d transit</small>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <Empty text="No transfer proposals in current scope" />
+            )}
           </div>
         </section>
 
         <section className="card action-card">
-          <div className="action-icon" aria-hidden="true">
-            <Sparkles size={21} />
+          <div>
+            <div className="panel-head">
+              <div>
+                <h2>Network coverage</h2>
+                <p>Active intelligence scope</p>
+              </div>
+            </div>
+            <div className="snapshot-grid">
+              <div>
+                <b>{s?.medicine_count ?? 0}</b>
+                <span>Medicines</span>
+              </div>
+              <div>
+                <b>{s?.inventory_records ?? 0}</b>
+                <span>Stock pairs</span>
+              </div>
+              <div>
+                <b>{s?.procurement_actions ?? 0}</b>
+                <span>Procurements</span>
+              </div>
+            </div>
           </div>
           <div>
-            <h2>Turn insight into action</h2>
             <p>
-              Review feasible redistribution and procurement recommendations with transparent
-              calculations and constraints.
+              Review deterministic decision rationale, constraints, and procurement formulas in the
+              AI decision center.
             </p>
             <button
               type="button"
-              className="btn btn-dark"
+              className="btn btn-dark full"
               onClick={() => setPage('AI decision center')}
             >
               Open AI decision center <ChevronRight size={15} aria-hidden="true" />

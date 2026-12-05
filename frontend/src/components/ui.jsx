@@ -1,5 +1,5 @@
-import { useId, useState } from 'react'
-import { ChevronDown, ChevronUp, Database, Search } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronUp, Database, Search } from 'lucide-react'
 
 export function formatNumber(value) {
   return new Intl.NumberFormat('en-IN').format(Number(value) || 0)
@@ -15,10 +15,12 @@ export function riskClass(risk) {
 export function Metric({ label, value, sub, icon: Icon, tone = 'blue' }) {
   return (
     <article className="metric card">
-      <div className={`metric-icon ${tone}`} aria-hidden="true">
-        <Icon size={19} />
+      <div className="metric-top">
+        <span className="metric-label">{label}</span>
+        <div className={`metric-icon ${tone}`} aria-hidden="true">
+          <Icon size={18} />
+        </div>
       </div>
-      <div className="metric-label">{label}</div>
       <div className="metric-value">{value ?? '—'}</div>
       <div className="metric-sub">{sub}</div>
     </article>
@@ -124,7 +126,11 @@ export function ExplainToggle({ item }) {
           onClick={() => setOpen((prev) => !prev)}
         >
           {open ? 'Hide evidence' : 'Why & constraints'}
-          {open ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+          {open ? (
+            <ChevronUp size={14} aria-hidden="true" />
+          ) : (
+            <ChevronDown size={14} aria-hidden="true" />
+          )}
         </button>
       )}
       {open && (
@@ -153,21 +159,71 @@ export function ExplainToggle({ item }) {
 }
 
 export function Table({ columns, rows, empty }) {
+  const [sortKey, setSortKey] = useState(null)
+  const [sortDir, setSortDir] = useState('asc')
+
+  function handleSort(key) {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))
+    } else {
+      setSortKey(key)
+      setSortDir('asc')
+    }
+  }
+
+  const sortedRows = useMemo(() => {
+    if (!sortKey) return rows
+    const copy = [...rows]
+    copy.sort((a, b) => {
+      const va = a?.[sortKey]
+      const vb = b?.[sortKey]
+      if (va === vb) return 0
+      if (va === null || va === undefined) return 1
+      if (vb === null || vb === undefined) return -1
+      const cmp =
+        typeof va === 'number' && typeof vb === 'number'
+          ? va - vb
+          : String(va).localeCompare(String(vb))
+      return sortDir === 'asc' ? cmp : -cmp
+    })
+    return copy
+  }, [rows, sortKey, sortDir])
+
   return (
     <div className="table-scroll">
       <table>
         <thead>
           <tr>
-            {columns.map((c) => (
-              <th key={c.key} scope="col">
-                {c.label}
-              </th>
-            ))}
+            {columns.map((c) => {
+              const isSortable = c.sortable !== false && !['actions', 'explanation', 'batches'].includes(c.key)
+              const ariaSort =
+                sortKey === c.key ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'
+              return (
+                <th key={c.key} scope="col" aria-sort={isSortable ? ariaSort : undefined}>
+                  {isSortable ? (
+                    <button type="button" className="sort-btn" onClick={() => handleSort(c.key)}>
+                      {c.label}
+                      {sortKey === c.key ? (
+                        sortDir === 'asc' ? (
+                          <ArrowUp size={12} aria-hidden="true" />
+                        ) : (
+                          <ArrowDown size={12} aria-hidden="true" />
+                        )
+                      ) : (
+                        <ArrowUpDown size={12} aria-hidden="true" />
+                      )}
+                    </button>
+                  ) : (
+                    c.label
+                  )}
+                </th>
+              )
+            })}
           </tr>
         </thead>
         <tbody>
-          {rows.length ? (
-            rows.map((r, i) => (
+          {sortedRows.length ? (
+            sortedRows.map((r, i) => (
               <tr key={r.id || r.inventory_id || r.batch_id || r.proposal_id || i}>
                 {columns.map((c) => (
                   <td key={c.key}>{c.render ? c.render(r) : r[c.key]}</td>
@@ -183,6 +239,79 @@ export function Table({ columns, rows, empty }) {
           )}
         </tbody>
       </table>
+    </div>
+  )
+}
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+export function ModalDialog({ open, onClose, labelledBy, children }) {
+  const dialogRef = useRef(null)
+  const previousFocusRef = useRef(null)
+
+  useEffect(() => {
+    if (!open) return undefined
+    previousFocusRef.current = document.activeElement
+
+    const container = dialogRef.current
+    if (container) {
+      const focusables = Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR))
+      const preferred =
+        focusables.find((el) => !el.classList.contains('icon-btn')) || focusables[0]
+      preferred?.focus()
+    }
+
+    return () => {
+      const prev = previousFocusRef.current
+      if (prev && typeof prev.focus === 'function' && document.contains(prev)) {
+        prev.focus()
+      }
+    }
+  }, [open])
+
+  if (!open) return null
+
+  function handleKeyDown(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      onClose()
+      return
+    }
+    if (e.key !== 'Tab') return
+
+    const container = dialogRef.current
+    if (!container) return
+    const focusables = Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR))
+    if (focusables.length === 0) return
+
+    const first = focusables[0]
+    const last = focusables[focusables.length - 1]
+    if (e.shiftKey) {
+      if (document.activeElement === first || !container.contains(document.activeElement)) {
+        e.preventDefault()
+        last.focus()
+      }
+    } else if (document.activeElement === last || !container.contains(document.activeElement)) {
+      e.preventDefault()
+      first.focus()
+    }
+  }
+
+  return (
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={labelledBy}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div className="modal-card card" ref={dialogRef} onKeyDown={handleKeyDown}>
+        {children}
+      </div>
     </div>
   )
 }
