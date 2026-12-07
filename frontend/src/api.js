@@ -11,12 +11,18 @@ export const api = axios.create({
   withCredentials: true,
 })
 
-function readCookie(name) {
+export function readCookie(name) {
   if (typeof document === 'undefined') return ''
   const match = document.cookie
     .split('; ')
     .find((row) => row.startsWith(`${name}=`))
-  return match ? decodeURIComponent(match.split('=').slice(1).join('=')) : ''
+  if (!match) return ''
+  const raw = match.split('=').slice(1).join('=')
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
 }
 
 let onUnauthorized = null
@@ -48,6 +54,25 @@ api.interceptors.response.use(
     return Promise.reject(error)
   },
 )
+
+export function getApiErrorMessage(err, fallback = 'An unexpected error occurred.') {
+  const detail = err?.response?.data?.detail
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail
+  }
+  if (Array.isArray(detail) && detail.length > 0) {
+    const messages = detail
+      .map((item) => (typeof item === 'string' ? item : item?.msg))
+      .filter((msg) => typeof msg === 'string' && msg.trim())
+    if (messages.length > 0) {
+      return messages.join('; ')
+    }
+  }
+  if (detail && typeof detail === 'object' && typeof detail.message === 'string' && detail.message.trim()) {
+    return detail.message
+  }
+  return fallback
+}
 
 export async function loginApi(email, password) {
   const response = await api.post('/auth/login', { email, password })

@@ -1,5 +1,5 @@
 from datetime import date, datetime, timezone
-from sqlalchemy import String, Integer, Float, Date, DateTime, ForeignKey, Boolean
+from sqlalchemy import String, Integer, Float, Date, DateTime, ForeignKey, Boolean, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .database import Base
 
@@ -43,6 +43,7 @@ class Batch(Base):
 
 class Consumption(Base):
     __tablename__ = "consumption"
+    __table_args__ = (Index("ix_consumption_inv_date", "inventory_id", "consumed_on"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     inventory_id: Mapped[int] = mapped_column(ForeignKey("inventory.id"), index=True)
     consumed_on: Mapped[date] = mapped_column(Date, index=True)

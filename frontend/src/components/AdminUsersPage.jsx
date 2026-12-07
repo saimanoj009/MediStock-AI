@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Eye, EyeOff, Plus, ShieldAlert, UserCheck, UserX, X } from 'lucide-react'
-import { createAdminUser, fetchAdminUsers, updateAdminUser } from '../api'
+import { createAdminUser, fetchAdminUsers, getApiErrorMessage, updateAdminUser } from '../api'
 import { useAuth } from '../context/AuthContext'
-import { Empty, FacilitySelect, ModalDialog, SearchBox, Table } from './ui'
+import { ErrorBanner, FacilitySelect, ModalDialog, SearchBox, Table } from './ui'
 
 const ROLE_LABELS = {
   admin: 'Admin',
@@ -17,10 +17,10 @@ function formatDate(iso) {
   return parsed.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
 }
 
-export default function AdminUsersPage({ facilities }) {
+export default function AdminUsersPage({ facilities, cachedUsers = null, onUsersChange }) {
   const { user: currentUser, isAdmin } = useAuth()
-  const [users, setUsers] = useState([])
-  const [loading, setLoading] = useState(true)
+  const [users, setUsers] = useState(() => cachedUsers || [])
+  const [loading, setLoading] = useState(!cachedUsers)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [query, setQuery] = useState('')
@@ -54,19 +54,25 @@ export default function AdminUsersPage({ facilities }) {
   const editRoleId = useId()
   const editFacId = useId()
 
-  const loadUsers = useCallback(async () => {
+  const loadUsers = useCallback(async ({ force = false } = {}) => {
     if (!isAdmin) return
+    if (!force && cachedUsers) {
+      setUsers(cachedUsers)
+      setLoading(false)
+      return
+    }
     setLoading(true)
     setError('')
     try {
       const data = await fetchAdminUsers()
       setUsers(data)
+      onUsersChange?.(data)
     } catch (e) {
-      setError(e.response?.data?.detail || 'Failed to load user directory.')
+      setError(getApiErrorMessage(e, 'Failed to load user directory.'))
     } finally {
       setLoading(false)
     }
-  }, [isAdmin])
+  }, [isAdmin, cachedUsers, onUsersChange])
 
   useEffect(() => {
     loadUsers()
@@ -138,16 +144,15 @@ export default function AdminUsersPage({ facilities }) {
         facility_id: createForm.role === 'admin' ? null : Number(createForm.facility_id),
         is_active: true,
       })
-      setUsers((prev) => [created, ...prev])
+      const nextUsers = [created, ...users]
+      setUsers(nextUsers)
+      onUsersChange?.(nextUsers)
       setCreateForm((prev) => ({ ...prev, password: '' }))
       setCreateOpen(false)
       setSuccess(`Account created for ${created.full_name} (${ROLE_LABELS[created.role] || created.role}).`)
     } catch (err) {
-      const detail = err.response?.data?.detail
       setFormError(
-        typeof detail === 'string'
-          ? detail
-          : 'Could not create user. Check inputs and try again.',
+        getApiErrorMessage(err, 'Could not create user. Check inputs and try again.'),
       )
     } finally {
       setSubmitting(false)
@@ -188,12 +193,13 @@ export default function AdminUsersPage({ facilities }) {
         role: editForm.role,
         facility_id: editForm.role === 'admin' ? null : Number(editForm.facility_id),
       })
-      setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)))
+      const nextUsers = users.map((u) => (u.id === updated.id ? updated : u))
+      setUsers(nextUsers)
+      onUsersChange?.(nextUsers)
       setEditTarget(null)
       setSuccess(`Updated account details for ${updated.full_name}.`)
     } catch (err) {
-      const detail = err.response?.data?.detail
-      setFormError(typeof detail === 'string' ? detail : 'Could not update user account.')
+      setFormError(getApiErrorMessage(err, 'Could not update user account.'))
     } finally {
       setSubmitting(false)
     }
@@ -204,7 +210,9 @@ export default function AdminUsersPage({ facilities }) {
     setError('')
     try {
       const updated = await updateAdminUser(target.id, { is_active: nextActive })
-      setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)))
+      const nextUsers = users.map((u) => (u.id === updated.id ? updated : u))
+      setUsers(nextUsers)
+      onUsersChange?.(nextUsers)
       setConfirmDeactivate(null)
       setSuccess(
         nextActive
@@ -212,7 +220,7 @@ export default function AdminUsersPage({ facilities }) {
           : `Deactivated account for ${updated.full_name} and revoked active sessions.`,
       )
     } catch (err) {
-      setError(err.response?.data?.detail || 'Could not update account status.')
+      setError(getApiErrorMessage(err, 'Could not update account status.'))
       setConfirmDeactivate(null)
     } finally {
       setSubmitting(false)
@@ -231,15 +239,7 @@ export default function AdminUsersPage({ facilities }) {
         </button>
       </div>
 
-      {error && (
-        <div className="error-banner" role="alert">
-          <AlertTriangle size={18} aria-hidden="true" />
-          <span>{error}</span>
-          <button type="button" onClick={loadUsers}>
-            Retry
-          </button>
-        </div>
-      )}
+      <ErrorBanner message={error} onRetry={() => loadUsers({ force: true })} />
 
       {success && (
         <div className="success-banner" role="status">

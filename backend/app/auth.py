@@ -180,7 +180,12 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     if not sub or not jti:
         raise HTTPException(status_code=401, detail="Invalid authentication token.")
 
-    session_row = db.query(UserSession).filter(UserSession.jti == jti).first()
+    session_row = (
+        db.query(UserSession)
+        .options(joinedload(UserSession.user).joinedload(User.facility))
+        .filter(UserSession.jti == jti)
+        .first()
+    )
     now = datetime.now(timezone.utc)
     if (
         session_row is None
@@ -194,13 +199,8 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     except ValueError:
         raise HTTPException(status_code=401, detail="Invalid authentication token.")
 
-    user = (
-        db.query(User)
-        .options(joinedload(User.facility))
-        .filter(User.id == user_id)
-        .first()
-    )
-    if user is None:
+    user = session_row.user
+    if user is None or user.id != user_id:
         raise HTTPException(status_code=401, detail="User account not found.")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account is deactivated.")

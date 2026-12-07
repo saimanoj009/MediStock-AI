@@ -1,5 +1,63 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronUp, Database, Search } from 'lucide-react'
+import { Component, memo, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronUp, Database, Search } from 'lucide-react'
+
+export class ErrorBoundary extends Component {
+  constructor(props) {
+    super(props)
+    this.state = { hasError: false, message: '' }
+  }
+
+  static getDerivedStateFromError(error) {
+    return {
+      hasError: true,
+      message: error?.message || 'An unexpected rendering error occurred.',
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="session-loading" role="alert">
+          <div className="card panel" style={{ maxWidth: 480, width: '100%' }}>
+            <div className="error-banner" style={{ marginBottom: 12 }}>
+              <AlertTriangle size={18} aria-hidden="true" />
+              <span>Something went wrong while rendering MediStock AI.</span>
+            </div>
+            <p className="muted" style={{ marginBottom: 16 }}>
+              {this.state.message}
+            </p>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                this.setState({ hasError: false, message: '' })
+                window.location.reload()
+              }}
+            >
+              Reload application
+            </button>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
+export function ErrorBanner({ message, onRetry }) {
+  if (!message) return null
+  return (
+    <div className="error-banner" role="alert">
+      <AlertTriangle size={18} aria-hidden="true" />
+      <span>{message}</span>
+      {onRetry && (
+        <button type="button" onClick={onRetry}>
+          Retry
+        </button>
+      )}
+    </div>
+  )
+}
 
 export function formatNumber(value) {
   return new Intl.NumberFormat('en-IN').format(Number(value) || 0)
@@ -158,7 +216,7 @@ export function ExplainToggle({ item }) {
   )
 }
 
-export function Table({ columns, rows, empty }) {
+export const Table = memo(function Table({ columns, rows, empty }) {
   const [sortKey, setSortKey] = useState(null)
   const [sortDir, setSortDir] = useState('asc')
 
@@ -241,7 +299,7 @@ export function Table({ columns, rows, empty }) {
       </table>
     </div>
   )
-}
+})
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'

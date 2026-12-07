@@ -1,6 +1,8 @@
 import { useId, useState } from 'react'
 import { AlertTriangle, Eye, EyeOff, HeartPulse, Lock, ShieldCheck } from 'lucide-react'
+import { getApiErrorMessage } from '../api'
 import { useAuth } from '../context/AuthContext'
+import { ErrorBanner } from './ui'
 
 export default function LoginPage() {
   const { login, sessionMessage } = useAuth()
@@ -31,8 +33,7 @@ export default function LoginPage() {
       await login(trimmedEmail, password)
     } catch (err) {
       setError(
-        err.response?.data?.detail ||
-          'Sign in failed. Verify your credentials and backend connection.',
+        getApiErrorMessage(err, 'Sign in failed. Verify your credentials and backend connection.'),
       )
     } finally {
       setSubmitting(false)
@@ -81,12 +82,7 @@ export default function LoginPage() {
               <p>Use your administrator-provisioned healthcare network credentials.</p>
             </div>
 
-            {displayError && (
-              <div className="error-banner" role="alert">
-                <AlertTriangle size={18} aria-hidden="true" />
-                <span>{displayError}</span>
-              </div>
-            )}
+            <ErrorBanner message={displayError} />
 
             <form onSubmit={handleSubmit} noValidate className="login-form">
               <div className="form-group">

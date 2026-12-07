@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -23,23 +23,31 @@ import {
 import {
   fetchDashboardData,
   fetchInsights,
+  fetchTrends,
+  getApiErrorMessage,
   runSimulation as runSimulationApi,
   submitTransferDecision,
 } from './api'
-import AdminUsersPage from './components/AdminUsersPage'
 import LoginPage from './components/LoginPage'
 import Overview from './components/Overview'
-import { ModalDialog } from './components/ui'
-import {
-  AssistantPage,
-  ExpiryPage,
-  InventoryPage,
-  ProcurementPage,
-  RisksPage,
-  Simulator,
-  TransfersPage,
-} from './components/Views'
+import { ErrorBanner, ModalDialog } from './components/ui'
 import { useAuth } from './context/AuthContext'
+
+const AdminUsersPage = lazy(() => import('./components/AdminUsersPage'))
+
+function lazyView(exportName) {
+  return lazy(() =>
+    import('./components/Views').then((mod) => ({ default: mod[exportName] })),
+  )
+}
+
+const AssistantPage = lazyView('AssistantPage')
+const ExpiryPage = lazyView('ExpiryPage')
+const InventoryPage = lazyView('InventoryPage')
+const ProcurementPage = lazyView('ProcurementPage')
+const RisksPage = lazyView('RisksPage')
+const Simulator = lazyView('Simulator')
+const TransfersPage = lazyView('TransfersPage')
 
 const OPERATIONS_NAV = [
   ['Overview', LayoutDashboard],
@@ -86,6 +94,9 @@ export default function App() {
   const [medicines, setMedicines] = useState([])
   const [insight, setInsight] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [hasLoaded, setHasLoaded] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
+  const [trendsVersion, setTrendsVersion] = useState(0)
   const [error, setError] = useState('')
   const [scenario, setScenario] = useState({
     demand_multiplier: 1.3,
@@ -102,38 +113,76 @@ export default function App() {
 
   const closeDrawerRef = useRef(null)
   const openDrawerRef = useRef(null)
+  const sidebarRef = useRef(null)
   const profileWrapRef = useRef(null)
   const profileTriggerRef = useRef(null)
   const profileMenuRef = useRef(null)
+  const trendsCacheRef = useRef(new Map())
+  const [cachedUsers, setCachedUsers] = useState(null)
 
-  const load = useCallback(async () => {
-    if (!user) return
-    setLoading(true)
-    setError('')
-    try {
-      const res = await fetchDashboardData()
-      setData({
-        summary: res.summary,
-        risks: res.risks,
-        expiry: res.expiry,
-        transfers: res.transfers,
-        procurement: res.procurement,
-        inventory: res.inventory,
-      })
-      setFacilities(res.facilities)
-      setMedicines(res.medicines)
-    } catch (e) {
-      setError(
-        e.response?.data?.detail ||
-          'Cannot connect to the API. Start the FastAPI backend and refresh.',
-      )
-    } finally {
-      setLoading(false)
+  const getTrendsCached = useCallback(async (days, facilityId) => {
+    const key = `${days}:${facilityId}`
+    if (trendsCacheRef.current.has(key)) {
+      return trendsCacheRef.current.get(key)
     }
-  }, [user])
+    const promise = fetchTrends(days, facilityId).catch((err) => {
+      trendsCacheRef.current.delete(key)
+      throw err
+    })
+    trendsCacheRef.current.set(key, promise)
+    return promise
+  }, [])
+
+  const load = useCallback(
+    async ({ isRefresh = false } = {}) => {
+      if (!user) return
+      if (isRefresh) {
+        setRefreshing(true)
+      } else {
+        setLoading(true)
+      }
+      setError('')
+      trendsCacheRef.current.clear()
+      if (isRefresh) {
+        setCachedUsers(null)
+      }
+      // Prefetch default 14d all-facilities trends alongside dashboard data to avoid waterfall.
+      const defaultTrendsPromise = getTrendsCached(14, 'all')
+      // Prevent unhandled rejection if dashboard fails or Overview is not active.
+      defaultTrendsPromise.catch(() => {})
+      setTrendsVersion((v) => v + 1)
+
+      try {
+        const res = await fetchDashboardData()
+        setData({
+          summary: res.summary,
+          risks: res.risks,
+          expiry: res.expiry,
+          transfers: res.transfers,
+          procurement: res.procurement,
+          inventory: res.inventory,
+        })
+        setFacilities(res.facilities)
+        setMedicines(res.medicines)
+        setHasLoaded(true)
+      } catch (e) {
+        setError(
+          getApiErrorMessage(
+            e,
+            'Cannot connect to the API. Start the FastAPI backend and refresh.',
+          ),
+        )
+      } finally {
+        setLoading(false)
+        setRefreshing(false)
+      }
+    },
+    [user, getTrendsCached],
+  )
 
   useEffect(() => {
     if (user) {
+      import('./components/Views')
       load()
     } else {
       setData({
@@ -148,6 +197,10 @@ export default function App() {
       setSimulation(null)
       setProfileOpen(false)
       setPage('Overview')
+      setHasLoaded(false)
+      setRefreshing(false)
+      trendsCacheRef.current.clear()
+      setCachedUsers(null)
     }
   }, [user, load])
 
@@ -158,9 +211,30 @@ export default function App() {
   }, [toast])
 
   useEffect(() => {
-    if (mobileNav) {
-      closeDrawerRef.current?.focus()
+    if (!mobileNav) return undefined
+    closeDrawerRef.current?.focus()
+    const drawer = sidebarRef.current
+    if (!drawer) return undefined
+    function handleDrawerKeyDown(e) {
+      if (e.key !== 'Tab') return
+      const focusables = Array.from(
+        drawer.querySelectorAll(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null)
+      if (!focusables.length) return
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault()
+        last.focus()
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault()
+        first.focus()
+      }
     }
+    drawer.addEventListener('keydown', handleDrawerKeyDown)
+    return () => drawer.removeEventListener('keydown', handleDrawerKeyDown)
   }, [mobileNav])
 
   useEffect(() => {
@@ -220,44 +294,33 @@ export default function App() {
     }
   }
 
-  if (hydrating) {
-    return (
-      <div className="session-loading" role="status">
-        <div className="spinner" aria-hidden="true" />
-        <span>Verifying clinical session…</span>
-      </div>
-    )
-  }
-
-  if (!user) {
-    return <LoginPage />
-  }
-
-  async function handleLoadInsight() {
+  const handleLoadInsight = useCallback(async () => {
     setBusy(true)
     try {
       const res = await fetchInsights()
       setInsight(res)
     } catch (e) {
-      setToast(e.response?.data?.detail || 'AI insight service is unavailable. Check backend connection.')
+      setToast(
+        getApiErrorMessage(e, 'AI insight service is unavailable. Check backend connection.'),
+      )
     } finally {
       setBusy(false)
     }
-  }
+  }, [])
 
-  async function handleRunSimulation() {
+  const handleRunSimulation = useCallback(async () => {
     setBusy(true)
     try {
       const res = await runSimulationApi(scenario)
       setSimulation(res)
     } catch (e) {
-      setToast(e.response?.data?.detail || 'Simulation failed. Check backend connection.')
+      setToast(getApiErrorMessage(e, 'Simulation failed. Check backend connection.'))
     } finally {
       setBusy(false)
     }
-  }
+  }, [scenario])
 
-  async function handleDecide(id, decision) {
+  const handleDecide = useCallback(async (id, decision) => {
     setPendingDecisionId(id)
     try {
       const res = await submitTransferDecision(id, decision, null)
@@ -277,16 +340,41 @@ export default function App() {
       }))
       setToast(`Proposal ${res.status} and persisted in audit log. No physical stock moved.`)
     } catch (e) {
-      setToast(e.response?.data?.detail || 'Could not record decision.')
+      setToast(getApiErrorMessage(e, 'Could not record decision.'))
     } finally {
       setPendingDecisionId(null)
     }
-  }
+  }, [])
 
   const s = data.summary || {}
-  const riskCount = (data.risks || []).filter((r) => ['critical', 'high'].includes(r.risk)).length
-  const roleLabel = ROLE_LABELS[user.role] || user.role
-  const initials = getInitials(user.full_name)
+  const riskCount = useMemo(
+    () => (data.risks || []).filter((r) => ['critical', 'high'].includes(r.risk)).length,
+    [data.risks],
+  )
+  const formattedDate = useMemo(
+    () =>
+      new Date().toLocaleDateString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      }),
+    [],
+  )
+  const roleLabel = ROLE_LABELS[user?.role] || user?.role
+  const initials = getInitials(user?.full_name)
+
+  if (hydrating) {
+    return (
+      <div className="session-loading" role="status">
+        <div className="spinner" aria-hidden="true" />
+        <span>Verifying clinical session…</span>
+      </div>
+    )
+  }
+
+  if (!user) {
+    return <LoginPage />
+  }
 
   function renderNavButton([label, Icon]) {
     return (
@@ -324,7 +412,13 @@ export default function App() {
         />
       )}
 
-      <aside className={`sidebar ${mobileNav ? 'open' : ''}`} aria-label="Sidebar navigation">
+      <aside
+        ref={sidebarRef}
+        className={`sidebar ${mobileNav ? 'open' : ''}`}
+        role={mobileNav ? 'dialog' : undefined}
+        aria-modal={mobileNav ? 'true' : undefined}
+        aria-label="Sidebar navigation"
+      >
         <div className="brand">
           <div className="brand-mark" aria-hidden="true">
             <HeartPulse size={21} />
@@ -491,15 +585,7 @@ export default function App() {
         </header>
 
         <section className="content">
-          {error && (
-            <div className="error-banner" role="alert">
-              <AlertTriangle size={18} aria-hidden="true" />
-              <span>{error}</span>
-              <button type="button" onClick={load}>
-                Retry
-              </button>
-            </div>
-          )}
+          <ErrorBanner message={error} onRetry={() => load({ isRefresh: hasLoaded })} />
 
           <div className="page-heading">
             <div>
@@ -515,28 +601,44 @@ export default function App() {
             </div>
             <div className="heading-actions">
               <span className="date-chip">
-                <CalendarClock size={15} aria-hidden="true" />{' '}
-                {new Date().toLocaleDateString('en-IN', {
-                  day: '2-digit',
-                  month: 'short',
-                  year: 'numeric',
-                })}
+                <CalendarClock size={15} aria-hidden="true" /> {formattedDate}
               </span>
-              <button type="button" className="btn btn-primary" onClick={load}>
-                <RefreshCw size={15} aria-hidden="true" /> Refresh analysis
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => load({ isRefresh: hasLoaded })}
+                disabled={refreshing}
+                aria-busy={refreshing}
+              >
+                <RefreshCw size={15} aria-hidden="true" />{' '}
+                {refreshing ? 'Refreshing…' : 'Refresh analysis'}
               </button>
             </div>
           </div>
 
-          {loading ? (
+          {loading && !hasLoaded ? (
             <div className="loading" role="status">
               <div className="spinner" aria-hidden="true" />
               Loading supply intelligence…
             </div>
           ) : (
-            <>
+            <Suspense
+              fallback={
+                <div className="loading" role="status">
+                  <div className="spinner" aria-hidden="true" />
+                  Loading view…
+                </div>
+              }
+            >
               {page === 'Overview' && (
-                <Overview data={data} s={s} facilities={facilities} setPage={setPage} />
+                <Overview
+                  data={data}
+                  s={s}
+                  facilities={facilities}
+                  setPage={setPage}
+                  getTrendsCached={getTrendsCached}
+                  trendsVersion={trendsVersion}
+                />
               )}
               {page === 'Inventory' && (
                 <InventoryPage
@@ -581,8 +683,14 @@ export default function App() {
                   busy={busy}
                 />
               )}
-              {page === 'User management' && <AdminUsersPage facilities={facilities} />}
-            </>
+              {page === 'User management' && (
+                <AdminUsersPage
+                  facilities={facilities}
+                  cachedUsers={cachedUsers}
+                  onUsersChange={setCachedUsers}
+                />
+              )}
+            </Suspense>
           )}
 
           <footer>

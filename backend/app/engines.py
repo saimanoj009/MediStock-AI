@@ -1,9 +1,9 @@
 from collections import defaultdict
 from datetime import date, timedelta
 from math import ceil, floor
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session, joinedload, selectinload
-from .models import Inventory, Batch, Consumption, TransferProposal
+from .models import Inventory, Batch, Consumption, Facility, TransferProposal
 
 CONSUMPTION_WINDOW_DAYS = 14
 EXPIRY_WARNING_DAYS = 30
@@ -34,17 +34,29 @@ def _load_recent_consumption(
     """Batch-load up to `window` most recent consumption quantities per inventory."""
     if not inventory_ids:
         return {}
-    rows = (
-        db.query(Consumption.inventory_id, Consumption.quantity)
+    ranked = (
+        db.query(
+            Consumption.inventory_id.label("inventory_id"),
+            Consumption.quantity.label("quantity"),
+            func.row_number()
+            .over(
+                partition_by=Consumption.inventory_id,
+                order_by=(Consumption.consumed_on.desc(), Consumption.id.desc()),
+            )
+            .label("rn"),
+        )
         .filter(Consumption.inventory_id.in_(inventory_ids))
-        .order_by(Consumption.inventory_id, Consumption.consumed_on.desc())
+        .subquery()
+    )
+    rows = (
+        db.query(ranked.c.inventory_id, ranked.c.quantity)
+        .filter(ranked.c.rn <= window)
+        .order_by(ranked.c.inventory_id, ranked.c.rn)
         .all()
     )
     grouped: dict[int, list[float]] = defaultdict(list)
     for inv_id, qty in rows:
-        bucket = grouped[inv_id]
-        if len(bucket) < window:
-            bucket.append(qty)
+        grouped[inv_id].append(qty)
     return grouped
 
 
@@ -112,7 +124,20 @@ def stockout_analysis(
             stockout_date = today.isoformat() if usable <= 0 else None
             gap_units = 0
         else:
-            cover = usable / daily
+            # Simulate FEFO depletion across batches so soon-to-expire stock
+            # does not artificially inflate days_of_cover beyond its expiry.
+            t_days = 0.0
+            for batch in sorted(inv.batches, key=lambda b: (b.expiry_date, b.id)):
+                if batch.quantity <= 0 or batch.expiry_date < today:
+                    continue
+                exp_days = float((batch.expiry_date - today).days)
+                if exp_days <= t_days:
+                    continue
+                max_consumable = (exp_days - t_days) * daily
+                used = min(float(batch.quantity), max_consumable)
+                t_days += used / daily
+            cover = t_days
+            effective_usable = min(usable, ceil(round(cover * daily, 6)))
             if usable <= 0 or cover <= 2:
                 risk = "critical"
             elif cover < required:
@@ -127,7 +152,7 @@ def stockout_analysis(
                 if cover < 3650
                 else None
             )
-            gap_units = max(0, ceil(daily * required - usable))
+            gap_units = max(0, ceil(daily * required - effective_usable))
 
         recent_count = len(consumption_map.get(inv.id, []))
         if daily <= 0:
@@ -204,12 +229,23 @@ def expiry_analysis(
     results = []
     for inv in inv_list:
         daily = _daily_demand(db, inv, 1.0, consumption_map)
-        for batch in inv.batches:
+        consumed_so_far = 0.0
+        for batch in sorted(inv.batches, key=lambda b: (b.expiry_date, b.id)):
             if batch.quantity <= 0:
                 continue
             days = (batch.expiry_date - today).days
-            expected = daily * max(0, days)
-            excess = max(0, ceil(batch.quantity - expected))
+            if days < 0:
+                expected = 0.0
+                excess = batch.quantity
+            else:
+                # Allocate demand sequentially under FEFO so earlier-expiring batches
+                # are consumed before later-expiring batches.
+                cumulative_demand = daily * days
+                expected = max(0.0, cumulative_demand - consumed_so_far)
+                consumed_from_batch = min(float(batch.quantity), expected)
+                consumed_so_far += consumed_from_batch
+                excess = max(0, ceil(batch.quantity - expected))
+
             if days <= EXPIRY_WARNING_DAYS or excess > 0:
                 unused = min(batch.quantity, excess)
                 risk = (
@@ -287,10 +323,11 @@ def redistribution_analysis(
     proposals = []
     for receiver in inv_list:
         receiver_risk = risk_map[receiver.id]
-        if receiver_risk["risk"] not in ("critical", "high", "watch") or receiver_risk["gap_units"] <= 0:
+        net_gap = max(0, receiver_risk["gap_units"] - max(0, int(receiver.inbound_qty or 0)))
+        if receiver_risk["risk"] not in ("critical", "high", "watch") or net_gap <= 0:
             continue
 
-        remaining_gap = receiver_risk["gap_units"]
+        remaining_gap = net_gap
         candidates = []
         for donor in inv_list:
             if donor.medicine_id != receiver.medicine_id or donor.id == receiver.id:
@@ -375,6 +412,8 @@ def redistribution_analysis(
 
 def sync_transfer_proposals(db: Session, proposals: list[dict]) -> list[dict]:
     """Persist generated proposals in SQLite and merge existing approval/rejection decisions."""
+    from sqlalchemy.exc import IntegrityError
+
     if not proposals:
         return []
 
@@ -422,7 +461,10 @@ def sync_transfer_proposals(db: Session, proposals: list[dict]) -> list[dict]:
             p["decided_at"] = row.decided_at.isoformat() if row.decided_at else None
 
     if changed:
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
 
     return proposals
 
@@ -437,7 +479,6 @@ def procurement_analysis(
     proposals: list[dict] | None = None,
 ) -> list[dict]:
     """Compute net procurement recommendations after usable stock, confirmed inbound, and transfers."""
-    today = date.today()
     inv_list = inventories if inventories is not None else _load_inventories(db)
     if consumption_map is None:
         consumption_map = _load_recent_consumption(db, [inv.id for inv in inv_list])
@@ -519,23 +560,39 @@ def trends_analysis(
     end_date = today - timedelta(days=1)
     start_date = today - timedelta(days=days)
 
-    inv_query = db.query(Inventory).options(
-        joinedload(Inventory.facility),
-        selectinload(Inventory.batches),
+    if facility_id is not None:
+        fac_row = (
+            db.query(Facility.name)
+            .join(Inventory, Inventory.facility_id == Facility.id)
+            .filter(Inventory.facility_id == facility_id)
+            .first()
+        )
+        facility_name = fac_row[0] if fac_row else None
+    else:
+        facility_name = "All facilities"
+
+    stock_query = (
+        db.query(func.coalesce(func.sum(Batch.quantity), 0))
+        .join(Inventory, Batch.inventory_id == Inventory.id)
+        .filter(Batch.expiry_date >= today, Batch.quantity > 0)
+    )
+    demand_query = db.query(
+        func.coalesce(
+            func.sum(
+                case(
+                    (Inventory.daily_consumption > 0, Inventory.daily_consumption),
+                    else_=0.0,
+                )
+            ),
+            0.0,
+        )
     )
     if facility_id is not None:
-        inv_query = inv_query.filter(Inventory.facility_id == facility_id)
-    inventories = inv_query.all()
+        stock_query = stock_query.filter(Inventory.facility_id == facility_id)
+        demand_query = demand_query.filter(Inventory.facility_id == facility_id)
 
-    facility_name = (
-        inventories[0].facility.name
-        if facility_id is not None and inventories
-        else ("All facilities" if facility_id is None else None)
-    )
-    current_usable_stock = sum(_stock(inv, today) for inv in inventories)
-    baseline_daily_demand = round(
-        sum(max(0.0, float(inv.daily_consumption or 0.0)) for inv in inventories), 2
-    )
+    current_usable_stock = int(stock_query.scalar() or 0)
+    baseline_daily_demand = round(float(demand_query.scalar() or 0.0), 2)
 
     cons_query = (
         db.query(

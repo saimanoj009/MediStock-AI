@@ -119,6 +119,20 @@ def _build_deterministic_explanation(
     return " ".join(parts)
 
 
+_genai_client = None
+_genai_client_key: str | None = None
+
+
+def _get_genai_client(api_key: str):
+    global _genai_client, _genai_client_key
+    if _genai_client is None or _genai_client_key != api_key:
+        from google import genai
+
+        _genai_client = genai.Client(api_key=api_key)
+        _genai_client_key = api_key
+    return _genai_client
+
+
 def explain_decisions(
     summary: dict,
     risks: list,
@@ -129,9 +143,7 @@ def explain_decisions(
     facts = _sanitize_facts(summary, risks, transfers, procurement, expiry)
     if settings.gemini_api_key:
         try:
-            from google import genai
-
-            client = genai.Client(api_key=settings.gemini_api_key)
+            client = _get_genai_client(settings.gemini_api_key)
             serialized_facts = json.dumps(facts, separators=(",", ":"), ensure_ascii=True)
             prompt = (
                 "You are a cautious healthcare inventory operations assistant. "

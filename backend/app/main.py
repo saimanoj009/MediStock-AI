@@ -6,7 +6,7 @@ import secrets
 from threading import Lock
 import time
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import func
@@ -151,7 +151,7 @@ app.add_middleware(
     allow_origins=settings.allowed_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-API-Key", "X-CSRF-Token"],
+    allow_headers=["Content-Type", "Authorization", "X-CSRF-Token"],
 )
 
 
@@ -185,31 +185,21 @@ def _filter_proposals_for_scope(proposals: list[dict], facility_id: int | None) 
 
 def _compute_procurement_state(db: Session, facility_id: int | None = None) -> list[dict]:
     """Compute facility-scoped procurement recommendations without unnecessary expiry/count queries."""
-    all_inventories = _load_inventories(db)
-    all_consumption = _load_recent_consumption(db, [inv.id for inv in all_inventories])
-    all_risks = stockout_analysis(db, inventories=all_inventories, consumption_map=all_consumption)
-    all_proposals = sync_transfer_proposals(
+    return _compute_network_state(
         db,
-        redistribution_analysis(
-            db,
-            inventories=all_inventories,
-            consumption_map=all_consumption,
-            risks=all_risks,
-        ),
-    )
-    all_procurement = procurement_analysis(
-        db,
-        inventories=all_inventories,
-        consumption_map=all_consumption,
-        risks=all_risks,
-        proposals=all_proposals,
-    )
-    if facility_id is None:
-        return all_procurement
-    return [p for p in all_procurement if p["facility_id"] == facility_id]
+        facility_id=facility_id,
+        include_expiry=False,
+        include_summary=False,
+    )["procurement"]
 
 
-def _compute_network_state(db: Session, facility_id: int | None = None) -> dict:
+def _compute_network_state(
+    db: Session,
+    facility_id: int | None = None,
+    *,
+    include_expiry: bool = True,
+    include_summary: bool = True,
+) -> dict:
     """Compute network or facility-scoped analyses in a single pass."""
     today = date.today()
     all_inventories = _load_inventories(db)
@@ -235,32 +225,44 @@ def _compute_network_state(db: Session, facility_id: int | None = None) -> dict:
     if facility_id is None:
         scoped_inventories = all_inventories
         risks = all_risks
-        expiry = expiry_analysis(db, inventories=all_inventories, consumption_map=all_consumption)
+        expiry = (
+            expiry_analysis(db, inventories=all_inventories, consumption_map=all_consumption)
+            if include_expiry
+            else []
+        )
         proposals = all_proposals
         procurement = all_procurement
-        facility_count = db.query(func.count(Facility.id)).scalar() or 0
     else:
         scoped_inventories = [inv for inv in all_inventories if inv.facility_id == facility_id]
         risks = [r for r in all_risks if r["facility_id"] == facility_id]
-        expiry = expiry_analysis(
-            db, inventories=scoped_inventories, consumption_map=all_consumption
+        expiry = (
+            expiry_analysis(db, inventories=scoped_inventories, consumption_map=all_consumption)
+            if include_expiry
+            else []
         )
         proposals = _filter_proposals_for_scope(all_proposals, facility_id)
         procurement = [p for p in all_procurement if p["facility_id"] == facility_id]
-        facility_count = 1 if db.get(Facility, facility_id) else 0
 
-    total_stock = sum(_stock(inv, today) for inv in scoped_inventories)
-    summary_data = {
-        "facility_count": facility_count,
-        "medicine_count": db.query(func.count(Medicine.id)).scalar() or 0,
-        "inventory_records": len(risks),
-        "usable_units": total_stock,
-        "critical_risks": sum(1 for r in risks if r["risk"] == "critical"),
-        "high_risks": sum(1 for r in risks if r["risk"] == "high"),
-        "expiry_batches": len(expiry),
-        "transfer_proposals": len(proposals),
-        "procurement_actions": len(procurement),
-    }
+    summary_data = None
+    if include_summary:
+        facility_count = (
+            (db.query(func.count(Facility.id)).scalar() or 0)
+            if facility_id is None
+            else (1 if db.get(Facility, facility_id) else 0)
+        )
+        total_stock = sum(_stock(inv, today) for inv in scoped_inventories)
+        summary_data = {
+            "facility_count": facility_count,
+            "medicine_count": db.query(func.count(Medicine.id)).scalar() or 0,
+            "inventory_records": len(risks),
+            "usable_units": total_stock,
+            "critical_risks": sum(1 for r in risks if r["risk"] == "critical"),
+            "high_risks": sum(1 for r in risks if r["risk"] == "high"),
+            "expiry_batches": len(expiry),
+            "transfer_proposals": len(proposals),
+            "procurement_actions": len(procurement),
+        }
+
     return {
         "summary": summary_data,
         "risks": risks,
@@ -340,7 +342,11 @@ def admin_create_user(
         is_active=payload.is_active,
     )
     db.add(new_user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="An account with this email already exists.")
     db.refresh(new_user)
     new_user = (
         db.query(User)
@@ -569,6 +575,8 @@ def assistant_insights(
 ):
     scoped_id = resolve_facility_scope(current_user, facility_id)
     state = _compute_network_state(db, facility_id=scoped_id)
+    # Release DB connection before potentially slow external Gemini API call.
+    db.close()
     return explain_decisions(
         state["summary"],
         state["risks"],
@@ -669,19 +677,35 @@ def transfer_decision(
             )
             raise HTTPException(status_code=404, detail="Proposal not found")
 
-    if proposal.status != "proposed":
+    now = datetime.now(timezone.utc)
+    next_status = "approved" if payload.decision == "approve" else "rejected"
+    is_approved = payload.decision == "approve"
+    updated = (
+        db.query(TransferProposal)
+        .filter(
+            TransferProposal.proposal_key == proposal_id,
+            TransferProposal.status == "proposed",
+        )
+        .update(
+            {
+                TransferProposal.status: next_status,
+                TransferProposal.approved: is_approved,
+                TransferProposal.reviewer: current_user.full_name,
+                TransferProposal.reviewer_user_id: current_user.id,
+                TransferProposal.decision_notes: payload.notes,
+                TransferProposal.decided_at: now,
+            },
+            synchronize_session=False,
+        )
+    )
+    if updated == 0:
+        db.rollback()
+        db.refresh(proposal)
         raise HTTPException(
             status_code=409,
             detail=f"Proposal already {proposal.status}; duplicate decisions are not allowed.",
         )
 
-    now = datetime.now(timezone.utc)
-    proposal.status = "approved" if payload.decision == "approve" else "rejected"
-    proposal.approved = payload.decision == "approve"
-    proposal.reviewer = current_user.full_name
-    proposal.reviewer_user_id = current_user.id
-    proposal.decision_notes = payload.notes
-    proposal.decided_at = now
     db.commit()
     db.refresh(proposal)
 

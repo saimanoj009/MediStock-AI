@@ -2,7 +2,8 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
-import { api } from '../api'
+import { api, getApiErrorMessage, readCookie } from '../api'
+import { ErrorBoundary } from '../components/ui'
 import { AuthProvider } from '../context/AuthContext'
 
 const mockAdminUser = {
@@ -719,5 +720,77 @@ describe('MediStock AI Authentication & Protected Dashboard', () => {
     await waitFor(() => {
       expect(postSpy).toHaveBeenCalledWith('/auth/logout')
     })
+  })
+
+  it('normalizes non-string FastAPI validation detail errors via getApiErrorMessage', () => {
+    expect(
+      getApiErrorMessage(
+        { response: { data: { detail: [{ msg: 'Field required' }, { msg: 'Invalid value' }] } } },
+        'Fallback',
+      ),
+    ).toBe('Field required; Invalid value')
+    expect(getApiErrorMessage({ response: { data: { detail: 'Explicit error' } } }, 'Fallback')).toBe(
+      'Explicit error',
+    )
+    expect(getApiErrorMessage({}, 'Fallback')).toBe('Fallback')
+  })
+
+  it('renders ErrorBoundary fallback when a child component throws', () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    function Boom() {
+      throw new Error('Synthetic render failure')
+    }
+    render(
+      <ErrorBoundary>
+        <Boom />
+      </ErrorBoundary>,
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Something went wrong while rendering MediStock AI.',
+    )
+    expect(screen.getByText('Synthetic render failure')).toBeInTheDocument()
+    consoleSpy.mockRestore()
+  })
+
+  it('caches /trends across tab switches and preserves active view filters on refresh', async () => {
+    setupAuthenticatedMocks(mockAdminUser)
+    const user = userEvent.setup()
+    renderWithAuth()
+
+    expect(await screen.findByText(/12 of 14 days with recorded data/i)).toBeInTheDocument()
+    const initialTrendCalls = api.get.mock.calls.filter(([url]) => url === '/trends').length
+    expect(initialTrendCalls).toBe(1)
+
+    await user.click(screen.getByRole('button', { name: /Inventory/i }))
+    const invSearch = await screen.findByPlaceholderText(/Search inventory/i)
+    await user.type(invSearch, 'Paracetamol')
+
+    // Refresh analysis keeps Inventory mounted and preserves search query
+    await user.click(screen.getByRole('button', { name: /Refresh analysis/i }))
+    expect(await screen.findByPlaceholderText(/Search inventory/i)).toHaveValue('Paracetamol')
+
+    // Returning to Overview uses the prefetched/cached trends without an extra /trends call
+    await user.click(screen.getByRole('button', { name: /Overview/i }))
+    expect(await screen.findByText(/12 of 14 days with recorded data/i)).toBeInTheDocument()
+    const afterReturnTrendCalls = api.get.mock.calls.filter(([url]) => url === '/trends').length
+    expect(afterReturnTrendCalls).toBe(2) // 1 initial + 1 refresh prefetch, no extra call on tab switch
+  })
+
+  it('safely reads malformed CSRF cookies without throwing URIError', () => {
+    document.cookie = 'medistock_csrf=%E0%A4%A'
+    expect(readCookie('medistock_csrf')).toBe('%E0%A4%A')
+  })
+
+  it('sets dialog semantics on mobile navigation drawer when opened', async () => {
+    setupAuthenticatedMocks(mockAdminUser)
+    const user = userEvent.setup()
+    renderWithAuth()
+
+    await screen.findByText('Healthcare facilities')
+    await user.click(screen.getByRole('button', { name: 'Open navigation' }))
+    const drawer = screen.getByRole('dialog', { name: 'Sidebar navigation' })
+    expect(drawer).toHaveAttribute('aria-modal', 'true')
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Sidebar navigation' })).not.toBeInTheDocument()
   })
 })

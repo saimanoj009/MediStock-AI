@@ -2,6 +2,7 @@ from datetime import date, timedelta
 from math import floor
 from app.models import Facility, Medicine, Inventory, Batch, Consumption, TransferProposal
 from app.engines import (
+    _load_recent_consumption,
     _stock,
     stockout_analysis,
     expiry_analysis,
@@ -392,3 +393,91 @@ def test_extreme_inventory_values_and_negative_batch_quantities(isolated_db):
     assert high_mult["daily_demand"] == 50.0
     assert high_mult["days_of_cover"] == 0.4
     assert high_mult["risk"] == "critical"
+
+
+def test_load_recent_consumption_bounded_window(isolated_db):
+    db, *_ = isolated_db
+    today = date.today()
+    f, m = _create_facility_and_medicine(db, "Window")
+    inv = Inventory(facility_id=f.id, medicine_id=m.id, daily_consumption=5.0)
+    db.add(inv)
+    db.flush()
+
+    # Insert 20 days of consumption; window=5 should return only the 5 most recent quantities
+    for offset in range(1, 21):
+        db.add(
+            Consumption(
+                inventory_id=inv.id,
+                consumed_on=today - timedelta(days=offset),
+                quantity=float(offset),
+            )
+        )
+    db.commit()
+
+    grouped = _load_recent_consumption(db, [inv.id], window=5)
+    assert grouped[inv.id] == [1.0, 2.0, 3.0, 4.0, 5.0]
+
+
+def test_expiry_analysis_fefo_multi_batch_allocation(isolated_db):
+    db, *_ = isolated_db
+    today = date.today()
+    f, m = _create_facility_and_medicine(db, "FefoExp")
+    inv = Inventory(facility_id=f.id, medicine_id=m.id, daily_consumption=10.0)
+    db.add(inv)
+    db.flush()
+
+    # Batch 1 expires in 5d (50 units -> consumes all 50 units of demand over days 0..5).
+    # Batch 2 expires in 6d (30 units -> only 10 units of demand remain in day 5..6, so 20 unused).
+    b1 = Batch(inventory_id=inv.id, batch_code="FEFO-1", quantity=50, expiry_date=today + timedelta(days=5))
+    b2 = Batch(inventory_id=inv.id, batch_code="FEFO-2", quantity=30, expiry_date=today + timedelta(days=6))
+    db.add_all([b1, b2])
+    db.commit()
+
+    by_code = {item["batch_code"]: item for item in expiry_analysis(db)}
+    assert by_code["FEFO-1"]["estimated_unused_units"] == 0
+    assert by_code["FEFO-2"]["estimated_unused_units"] == 20
+
+
+def test_stockout_analysis_accounts_for_imminent_batch_expiry(isolated_db):
+    db, *_ = isolated_db
+    today = date.today()
+    f, m = _create_facility_and_medicine(db, "ExpStockout")
+    inv = Inventory(
+        facility_id=f.id,
+        medicine_id=m.id,
+        daily_consumption=10.0,
+        lead_time_days=5,
+        safety_buffer_days=3,
+    )
+    db.add(inv)
+    db.flush()
+    # 100 units expiring in 2 days: at 10/day only 20 units can be used before expiry -> cover = 2.0d (critical)
+    db.add(Batch(inventory_id=inv.id, batch_code="SHORT-2D", quantity=100, expiry_date=today + timedelta(days=2)))
+    db.commit()
+
+    risk = stockout_analysis(db)[0]
+    assert risk["usable_stock"] == 100
+    assert risk["days_of_cover"] == 2.0
+    assert risk["risk"] == "critical"
+
+
+def test_redistribution_respects_receiver_inbound_qty(isolated_db):
+    db, *_ = isolated_db
+    today = date.today()
+    donor_f = Facility(name="DonorInbound", city="A", transit_region="Central")
+    recv_f = Facility(name="RecvInbound", city="B", transit_region="Central")
+    m = Medicine(name="Ceftriaxone", category="Antibiotic", unit="vials")
+    db.add_all([donor_f, recv_f, m])
+    db.flush()
+
+    donor_inv = Inventory(facility_id=donor_f.id, medicine_id=m.id, daily_consumption=5.0, lead_time_days=4, safety_buffer_days=2)
+    # Receiver gap is 10*6 - 20 = 40, but inbound_qty=40 already covers it -> no transfer needed
+    recv_inv = Inventory(facility_id=recv_f.id, medicine_id=m.id, daily_consumption=10.0, lead_time_days=4, safety_buffer_days=2, inbound_qty=40)
+    db.add_all([donor_inv, recv_inv])
+    db.flush()
+
+    db.add(Batch(inventory_id=donor_inv.id, batch_code="DI1", quantity=100, expiry_date=today + timedelta(days=90)))
+    db.add(Batch(inventory_id=recv_inv.id, batch_code="RI1", quantity=20, expiry_date=today + timedelta(days=90)))
+    db.commit()
+
+    assert redistribution_analysis(db) == []

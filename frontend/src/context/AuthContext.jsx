@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { fetchMe, loginApi, logoutApi, setUnauthorizedHandler } from '../api'
 
 const AuthContext = createContext(null)
@@ -64,15 +64,18 @@ export function AuthProvider({ children }) {
   }, [])
 
   const role = user?.role || ''
-  const value = {
-    user,
-    hydrating,
-    sessionMessage,
-    login,
-    logout,
-    isAdmin: role === 'admin',
-    canApproveTransfers: role === 'admin' || role === 'manager',
-  }
+  const value = useMemo(
+    () => ({
+      user,
+      hydrating,
+      sessionMessage,
+      login,
+      logout,
+      isAdmin: role === 'admin',
+      canApproveTransfers: role === 'admin' || role === 'manager',
+    }),
+    [user, hydrating, sessionMessage, login, logout, role],
+  )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

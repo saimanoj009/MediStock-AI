@@ -311,7 +311,6 @@ export function ProcurementPage({ rows, facilities, medicines }) {
 export function AssistantPage({ insight, load, busy }) {
   const stockoutEvidence = insight?.verified_data?.top_stockout_risks || []
   const expiryEvidence = insight?.verified_data?.top_expiry_risks || []
-  const transferEvidence = insight?.verified_data?.transfer_proposals || []
   const procEvidence = insight?.verified_data?.procurement_actions || []
 
   return (
@@ -426,6 +425,10 @@ export function Simulator({ scenario, setScenario, facilities, run, result, busy
   const demandId = useId()
   const delayId = useId()
   const facilityId = useId()
+  const highRiskCount = useMemo(
+    () => (result?.risks || []).filter((r) => ['critical', 'high'].includes(r.risk)).length,
+    [result],
+  )
 
   return (
     <div className="sim-layout">
@@ -512,7 +515,7 @@ export function Simulator({ scenario, setScenario, facilities, run, result, busy
           <>
             <div className="sim-kpis">
               <div>
-                <b>{result.risks.filter((r) => ['critical', 'high'].includes(r.risk)).length}</b>
+                <b>{highRiskCount}</b>
                 <span>High / critical risks</span>
               </div>
               <div>

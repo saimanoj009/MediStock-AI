@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -17,10 +17,25 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { fetchTrends } from '../api'
-import { Badge, Empty, FacilitySelect, Metric, formatNumber, riskClass } from './ui'
+import { fetchTrends, getApiErrorMessage } from '../api'
+import { Badge, Empty, ErrorBanner, FacilitySelect, Metric, formatNumber, riskClass } from './ui'
 
-export default function Overview({ data, s, facilities, setPage }) {
+const CHART_MARGIN = { top: 8, right: 8, left: -12, bottom: 0 }
+const AXIS_TICK = { fill: '#475569', fontSize: 12 }
+const TOOLTIP_STYLE = { border: '1px solid #cbd5e1', borderRadius: 8, fontSize: 12 }
+const TOOLTIP_FORMATTER = (val, name) => [
+  val === null || val === undefined ? 'Missing data' : `${val} units`,
+  name === 'consumed_units' ? 'Recorded consumption' : 'Baseline demand',
+]
+
+export default function Overview({
+  data,
+  s,
+  facilities,
+  setPage,
+  getTrendsCached,
+  trendsVersion = 0,
+}) {
   const [trendDays, setTrendDays] = useState(14)
   const [trendFacility, setTrendFacility] = useState('all')
   const [trends, setTrends] = useState(null)
@@ -34,11 +49,12 @@ export default function Overview({ data, s, facilities, setPage }) {
       setTrendLoading(true)
       setTrendError('')
       try {
-        const res = await fetchTrends(trendDays, trendFacility)
+        const loader = getTrendsCached || fetchTrends
+        const res = await loader(trendDays, trendFacility)
         if (active) setTrends(res)
       } catch (e) {
         if (active) {
-          setTrendError(e.response?.data?.detail || 'Could not load historical consumption trends.')
+          setTrendError(getApiErrorMessage(e, 'Could not load historical consumption trends.'))
         }
       } finally {
         if (active) setTrendLoading(false)
@@ -48,31 +64,47 @@ export default function Overview({ data, s, facilities, setPage }) {
     return () => {
       active = false
     }
-  }, [trendDays, trendFacility])
+  }, [trendDays, trendFacility, getTrendsCached, trendsVersion])
 
   const criticalCount = Number(s?.critical_risks ?? 0)
   const highCount = Number(s?.high_risks ?? 0)
   const highPriorityCount = criticalCount + highCount
 
-  const filteredRisks = (data.risks || []).filter(
-    (r) => trendFacility === 'all' || String(r.facility_id) === trendFacility,
+  const filteredRisks = useMemo(
+    () =>
+      (data.risks || []).filter(
+        (r) => trendFacility === 'all' || String(r.facility_id) === trendFacility,
+      ),
+    [data.risks, trendFacility],
   )
-  const urgent = filteredRisks
-    .filter((r) => ['critical', 'high'].includes(r.risk))
-    .slice(0, 5)
+  const urgent = useMemo(
+    () =>
+      filteredRisks
+        .filter((r) => ['critical', 'high'].includes(r.risk))
+        .slice(0, 5),
+    [filteredRisks],
+  )
 
-  const filteredExpiry = (data.expiry || [])
-    .filter((e) => trendFacility === 'all' || String(e.facility_id) === trendFacility)
-    .slice(0, 3)
+  const filteredExpiry = useMemo(
+    () =>
+      (data.expiry || [])
+        .filter((e) => trendFacility === 'all' || String(e.facility_id) === trendFacility)
+        .slice(0, 3),
+    [data.expiry, trendFacility],
+  )
 
-  const filteredTransfers = (data.transfers || [])
-    .filter(
-      (t) =>
-        trendFacility === 'all' ||
-        String(t.donor_id) === trendFacility ||
-        String(t.receiver_id) === trendFacility,
-    )
-    .slice(0, 3)
+  const filteredTransfers = useMemo(
+    () =>
+      (data.transfers || [])
+        .filter(
+          (t) =>
+            trendFacility === 'all' ||
+            String(t.donor_id) === trendFacility ||
+            String(t.receiver_id) === trendFacility,
+        )
+        .slice(0, 3),
+    [data.transfers, trendFacility],
+  )
 
   const hasTrendData = Boolean(trends && trends.days_with_data > 0)
 
@@ -160,10 +192,7 @@ export default function Overview({ data, s, facilities, setPage }) {
           </div>
 
           {trendError ? (
-            <div className="error-banner" role="alert">
-              <AlertTriangle size={18} aria-hidden="true" />
-              <span>{trendError}</span>
-            </div>
+            <ErrorBanner message={trendError} />
           ) : trendLoading ? (
             <div className="loading chart-loading">
               <div className="spinner" aria-hidden="true" />
@@ -180,7 +209,7 @@ export default function Overview({ data, s, facilities, setPage }) {
               aria-label={`Historical consumption chart for ${trends.facility_name || 'All facilities'} from ${trends.start_date} to ${trends.end_date}: average ${trends.average_daily_consumption} units per day across ${trends.days_with_data} recorded days.`}
             >
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={trends.series} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                <AreaChart data={trends.series} margin={CHART_MARGIN}>
                   <defs>
                     <linearGradient id="demandFill" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0%" stopColor="#1d4ed8" stopOpacity={0.16} />
@@ -188,14 +217,11 @@ export default function Overview({ data, s, facilities, setPage }) {
                     </linearGradient>
                   </defs>
                   <CartesianGrid stroke="#e2e8f0" vertical={false} />
-                  <XAxis dataKey="day" axisLine={false} tickLine={false} tick={{ fill: '#475569', fontSize: 12 }} />
-                  <YAxis axisLine={false} tickLine={false} tick={{ fill: '#475569', fontSize: 12 }} />
+                  <XAxis dataKey="day" axisLine={false} tickLine={false} tick={AXIS_TICK} />
+                  <YAxis axisLine={false} tickLine={false} tick={AXIS_TICK} />
                   <Tooltip
-                    formatter={(val, name) => [
-                      val === null || val === undefined ? 'Missing data' : `${val} units`,
-                      name === 'consumed_units' ? 'Recorded consumption' : 'Baseline demand',
-                    ]}
-                    contentStyle={{ border: '1px solid #cbd5e1', borderRadius: 8, fontSize: 12 }}
+                    formatter={TOOLTIP_FORMATTER}
+                    contentStyle={TOOLTIP_STYLE}
                   />
                   <Area
                     type="monotone"
