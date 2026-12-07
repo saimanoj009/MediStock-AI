@@ -311,6 +311,7 @@ export function ProcurementPage({ rows, facilities, medicines }) {
 export function AssistantPage({ insight, load, busy }) {
   const stockoutEvidence = insight?.verified_data?.top_stockout_risks || []
   const expiryEvidence = insight?.verified_data?.top_expiry_risks || []
+  const transferEvidence = insight?.verified_data?.transfer_proposals || []
   const procEvidence = insight?.verified_data?.procurement_actions || []
 
   return (

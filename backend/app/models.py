@@ -21,6 +21,7 @@ class Medicine(Base):
 
 class Inventory(Base):
     __tablename__ = "inventory"
+    __table_args__ = (Index("ix_inventory_fac_med", "facility_id", "medicine_id"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     facility_id: Mapped[int] = mapped_column(ForeignKey("facilities.id"), index=True)
     medicine_id: Mapped[int] = mapped_column(ForeignKey("medicines.id"), index=True)
@@ -53,14 +54,14 @@ class TransferProposal(Base):
     __tablename__ = "transfer_proposals"
     id: Mapped[int] = mapped_column(primary_key=True)
     proposal_key: Mapped[str] = mapped_column(String(80), unique=True, index=True)
-    medicine_id: Mapped[int] = mapped_column(ForeignKey("medicines.id"))
-    donor_inventory_id: Mapped[int] = mapped_column(ForeignKey("inventory.id"))
-    receiver_inventory_id: Mapped[int] = mapped_column(ForeignKey("inventory.id"))
-    batch_id: Mapped[int] = mapped_column(ForeignKey("batches.id"))
+    medicine_id: Mapped[int] = mapped_column(ForeignKey("medicines.id"), index=True)
+    donor_inventory_id: Mapped[int] = mapped_column(ForeignKey("inventory.id"), index=True)
+    receiver_inventory_id: Mapped[int] = mapped_column(ForeignKey("inventory.id"), index=True)
+    batch_id: Mapped[int] = mapped_column(ForeignKey("batches.id"), index=True)
     quantity: Mapped[int] = mapped_column(Integer)
     transit_days: Mapped[int] = mapped_column(Integer)
     rationale: Mapped[str] = mapped_column(String(500))
-    status: Mapped[str] = mapped_column(String(20), default="proposed")
+    status: Mapped[str] = mapped_column(String(20), default="proposed", index=True)
     approved: Mapped[bool] = mapped_column(Boolean, default=False)
     reviewer: Mapped[str | None] = mapped_column(String(80), nullable=True)
     reviewer_user_id: Mapped[int | None] = mapped_column(

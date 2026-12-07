@@ -320,9 +320,13 @@ def redistribution_analysis(
         for batch in inv.batches:
             batch_remaining[batch.id] = max(0, batch.quantity) if batch.expiry_date >= today else 0
 
+    inv_map = {inv.id: inv for inv in inv_list}
     proposals = []
-    for receiver in inv_list:
-        receiver_risk = risk_map[receiver.id]
+    # Prioritize receivers by stockout severity (critical -> high -> watch)
+    for receiver_risk in risks:
+        receiver = inv_map.get(receiver_risk["inventory_id"])
+        if receiver is None:
+            continue
         net_gap = max(0, receiver_risk["gap_units"] - max(0, int(receiver.inbound_qty or 0)))
         if receiver_risk["risk"] not in ("critical", "high", "watch") or net_gap <= 0:
             continue

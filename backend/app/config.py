@@ -39,12 +39,22 @@ class Settings(BaseSettings):
             self.database_url = "postgresql+psycopg://" + self.database_url[len("postgresql://") :]
 
         is_vercel = os.environ.get("VERCEL") == "1" or bool(os.environ.get("VERCEL_ENV"))
-        if is_vercel:
-            if self.database_url.startswith("sqlite"):
-                raise ValueError(
-                    "Local SQLite cannot be used on Vercel; set DATABASE_URL to an external managed PostgreSQL database."
-                )
-            if "COOKIE_SECURE" not in os.environ:
+        is_prod = is_vercel or os.environ.get("ENVIRONMENT", "").strip().lower() == "production"
+        if is_vercel and self.database_url.startswith("sqlite"):
+            raise ValueError(
+                "Local SQLite cannot be used on Vercel; set DATABASE_URL to an external managed PostgreSQL database."
+            )
+        if is_prod and len(self.jwt_secret_key.strip()) < 32:
+            raise ValueError(
+                "JWT_SECRET_KEY must be set to at least 32 characters in production environments."
+            )
+        if "COOKIE_SECURE" not in os.environ:
+            has_https_origin = any(
+                origin.strip().lower().startswith("https://")
+                for origin in self.cors_origins.split(",")
+                if origin.strip()
+            )
+            if is_prod or has_https_origin:
                 self.cookie_secure = True
 
         samesite = self.cookie_samesite.strip().lower()

@@ -31,23 +31,18 @@ import {
 import LoginPage from './components/LoginPage'
 import Overview from './components/Overview'
 import { ErrorBanner, ModalDialog } from './components/ui'
+import {
+  AssistantPage,
+  ExpiryPage,
+  InventoryPage,
+  ProcurementPage,
+  RisksPage,
+  Simulator,
+  TransfersPage,
+} from './components/Views'
 import { useAuth } from './context/AuthContext'
 
 const AdminUsersPage = lazy(() => import('./components/AdminUsersPage'))
-
-function lazyView(exportName) {
-  return lazy(() =>
-    import('./components/Views').then((mod) => ({ default: mod[exportName] })),
-  )
-}
-
-const AssistantPage = lazyView('AssistantPage')
-const ExpiryPage = lazyView('ExpiryPage')
-const InventoryPage = lazyView('InventoryPage')
-const ProcurementPage = lazyView('ProcurementPage')
-const RisksPage = lazyView('RisksPage')
-const Simulator = lazyView('Simulator')
-const TransfersPage = lazyView('TransfersPage')
 
 const OPERATIONS_NAV = [
   ['Overview', LayoutDashboard],
@@ -182,7 +177,6 @@ export default function App() {
 
   useEffect(() => {
     if (user) {
-      import('./components/Views')
       load()
     } else {
       setData({
@@ -489,7 +483,7 @@ export default function App() {
         </div>
       </aside>
 
-      <main className="main">
+      <div className="main">
         <header className="topbar">
           <button
             ref={openDrawerRef}
@@ -506,7 +500,13 @@ export default function App() {
           </div>
 
           <div className="top-actions">
-            <button type="button" className="icon-btn" onClick={load} aria-label="Refresh data">
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => load({ isRefresh: hasLoaded })}
+              disabled={refreshing}
+              aria-label="Refresh data"
+            >
               <RefreshCw size={16} aria-hidden="true" />
             </button>
             <button
@@ -584,7 +584,7 @@ export default function App() {
           </div>
         </header>
 
-        <section className="content">
+        <main className="content">
           <ErrorBanner message={error} onRetry={() => load({ isRefresh: hasLoaded })} />
 
           <div className="page-heading">
@@ -693,12 +693,13 @@ export default function App() {
             </Suspense>
           )}
 
-          <footer>
-            <span>© 2026 MediStock AI · Healthcare Supply Intelligence</span>
-            <span>Transparent, human-reviewed operational decision support</span>
-          </footer>
-        </section>
-      </main>
+        </main>
+
+        <footer>
+          <span>© 2026 MediStock AI · Healthcare Supply Intelligence</span>
+          <span>Transparent, human-reviewed operational decision support</span>
+        </footer>
+      </div>
 
       <ModalDialog
         open={guideOpen}

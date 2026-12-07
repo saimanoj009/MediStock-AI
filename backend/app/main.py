@@ -2,6 +2,7 @@ from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 import logging
+import os
 import secrets
 from threading import Lock
 import time
@@ -43,6 +44,7 @@ from .engines import (
 from .models import Facility, Inventory, Medicine, TransferProposal, User, UserSession
 from .schemas import (
     LoginRequest,
+    RoleLiteral,
     SimulationRequest,
     TransferDecision,
     UserCreateRequest,
@@ -99,19 +101,24 @@ simulate_limiter = SlidingWindowRateLimiter(settings.rate_limit_simulate_per_min
 login_limiter = SlidingWindowRateLimiter(settings.rate_limit_login_per_min)
 
 
+def _get_client_ip(request: Request) -> str:
+    if os.environ.get("VERCEL") == "1" or os.environ.get("VERCEL_ENV"):
+        forwarded = request.headers.get("x-forwarded-for", "").strip()
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 def rate_limit_insights(request: Request) -> None:
-    client = request.client.host if request.client else "unknown"
-    insights_limiter.check(f"insights:{client}")
+    insights_limiter.check(f"insights:{_get_client_ip(request)}")
 
 
 def rate_limit_simulate(request: Request) -> None:
-    client = request.client.host if request.client else "unknown"
-    simulate_limiter.check(f"simulate:{client}")
+    simulate_limiter.check(f"simulate:{_get_client_ip(request)}")
 
 
 def rate_limit_login(request: Request) -> None:
-    client = request.client.host if request.client else "unknown"
-    login_limiter.check(f"login:{client}")
+    login_limiter.check(f"login:{_get_client_ip(request)}")
 
 
 @asynccontextmanager
@@ -360,7 +367,7 @@ def admin_create_user(
 
 @app.get("/api/admin/users")
 def admin_list_users(
-    role: str | None = Query(default=None),
+    role: RoleLiteral | None = Query(default=None),
     facility_id: int | None = Query(default=None, gt=0),
     q: str | None = Query(default=None, max_length=100),
     _: User = Depends(require_roles("admin")),

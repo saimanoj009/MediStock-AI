@@ -114,6 +114,12 @@ export default function AdminUsersPage({ facilities, cachedUsers = null, onUsers
     setCreateOpen(true)
   }
 
+  function closeCreateModal() {
+    setCreateOpen(false)
+    setShowCreatePwd(false)
+    setCreateForm((prev) => ({ ...prev, password: '' }))
+  }
+
   async function handleCreateSubmit(e) {
     e.preventDefault()
     setFormError('')
@@ -275,7 +281,7 @@ export default function AdminUsersPage({ facilities, cachedUsers = null, onUsers
             facilities={facilities}
             label="Filter users by facility"
           />
-          <span className="result-count">{filteredUsers.length} users</span>
+          <span className="result-count" aria-live="polite">{filteredUsers.length} users</span>
         </div>
       </div>
 
@@ -371,7 +377,7 @@ export default function AdminUsersPage({ facilities, cachedUsers = null, onUsers
 
       <ModalDialog
         open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={closeCreateModal}
         labelledBy="create-user-title"
       >
         <div className="panel-head">
@@ -383,7 +389,7 @@ export default function AdminUsersPage({ facilities, cachedUsers = null, onUsers
             type="button"
             className="icon-btn"
             aria-label="Close create user dialog"
-            onClick={() => setCreateOpen(false)}
+            onClick={closeCreateModal}
           >
             <X size={16} aria-hidden="true" />
           </button>
@@ -433,9 +439,10 @@ export default function AdminUsersPage({ facilities, cachedUsers = null, onUsers
                 type="button"
                 className="password-toggle"
                 aria-label={showCreatePwd ? 'Hide initial password' : 'Show initial password'}
+                aria-pressed={showCreatePwd}
                 onClick={() => setShowCreatePwd((p) => !p)}
               >
-                {showCreatePwd ? <EyeOff size={16} /> : <Eye size={16} />}
+                {showCreatePwd ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
               </button>
             </div>
           </div>
@@ -473,7 +480,7 @@ export default function AdminUsersPage({ facilities, cachedUsers = null, onUsers
           )}
 
           <div className="modal-actions">
-            <button type="button" className="btn-secondary" onClick={() => setCreateOpen(false)}>
+            <button type="button" className="btn-secondary" onClick={closeCreateModal}>
               Cancel
             </button>
             <button type="submit" className="btn btn-primary" disabled={submitting}>

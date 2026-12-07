@@ -248,7 +248,7 @@ export const Table = memo(function Table({ columns, rows, empty }) {
   }, [rows, sortKey, sortDir])
 
   return (
-    <div className="table-scroll">
+    <div className="table-scroll" tabIndex={0}>
       <table>
         <thead>
           <tr>

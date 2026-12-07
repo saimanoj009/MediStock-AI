@@ -194,7 +194,7 @@ export default function Overview({
           {trendError ? (
             <ErrorBanner message={trendError} />
           ) : trendLoading ? (
-            <div className="loading chart-loading">
+            <div className="loading chart-loading" role="status">
               <div className="spinner" aria-hidden="true" />
               Loading consumption history…
             </div>

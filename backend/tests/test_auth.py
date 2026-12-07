@@ -383,8 +383,26 @@ def test_admin_self_deactivation_demotion_and_like_wildcard_escaping(client, iso
 def test_vercel_runtime_rejects_sqlite_and_normalizes_postgres(monkeypatch):
     monkeypatch.setenv("VERCEL", "1")
     with pytest.raises(ValidationError):
-        Settings(database_url="sqlite:///./medistock.db")
+        Settings(database_url="sqlite:///./medistock.db", jwt_secret_key="x" * 32)
 
-    pg = Settings(database_url="postgres://user:pass@host:5432/medistock")
+    with pytest.raises(ValidationError):
+        Settings(database_url="postgres://user:pass@host:5432/medistock", jwt_secret_key="short")
+
+    pg = Settings(database_url="postgres://user:pass@host:5432/medistock", jwt_secret_key="x" * 32)
     assert pg.database_url == "postgresql+psycopg://user:pass@host:5432/medistock"
     assert pg.cookie_secure is True
+
+
+def test_https_cors_origin_enables_cookie_secure_and_production_requires_jwt_secret(monkeypatch):
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.delenv("VERCEL_ENV", raising=False)
+    monkeypatch.delenv("COOKIE_SECURE", raising=False)
+
+    https_cfg = Settings(cors_origins="https://app.example.org")
+    assert https_cfg.cookie_secure is True
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    with pytest.raises(ValidationError):
+        Settings(jwt_secret_key="")
+    prod_cfg = Settings(jwt_secret_key="p" * 32)
+    assert prod_cfg.cookie_secure is True

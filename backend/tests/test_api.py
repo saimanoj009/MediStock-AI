@@ -264,3 +264,89 @@ def test_procurement_endpoint_matches_network_state_and_handles_approved_rejecte
 
     # Physical inventory quantities must remain unchanged
     assert sum(b.quantity for b in db.query(Batch).all()) == initial_stock
+
+
+def test_assistant_gemini_mode_and_fallback_paths(monkeypatch):
+    import app.assistant as assistant_mod
+
+    class _FakeResp:
+        def __init__(self, text):
+            self.text = text
+
+    class _FakeModels:
+        def __init__(self, result=None, exc=None):
+            self._result = result
+            self._exc = exc
+
+        def generate_content(self, **_kwargs):
+            if self._exc:
+                raise self._exc
+            return self._result
+
+    class _FakeClient:
+        def __init__(self, result=None, exc=None):
+            self.models = _FakeModels(result=result, exc=exc)
+
+    monkeypatch.setattr(assistant_mod.settings, "gemini_api_key", "test-key")
+    monkeypatch.setattr(
+        assistant_mod,
+        "_get_genai_client",
+        lambda _k: _FakeClient(result=_FakeResp("  Verified Gemini brief.  ")),
+    )
+    ok = assistant_mod.explain_decisions({}, [], [], [])
+    assert ok["mode"] == "gemini"
+    assert ok["explanation"] == "Verified Gemini brief."
+
+    monkeypatch.setattr(
+        assistant_mod,
+        "_get_genai_client",
+        lambda _k: _FakeClient(result=_FakeResp("")),
+    )
+    empty_fb = assistant_mod.explain_decisions({}, [], [], [])
+    assert empty_fb["mode"] == "rules-based-fallback"
+
+    monkeypatch.setattr(
+        assistant_mod,
+        "_get_genai_client",
+        lambda _k: _FakeClient(exc=RuntimeError("upstream timeout")),
+    )
+    err_fb = assistant_mod.explain_decisions({}, [], [], [])
+    assert err_fb["mode"] == "rules-based-fallback"
+
+
+def test_empty_database_api_endpoints(isolated_db, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.bootstrap import bootstrap_admin
+    from app.database import get_db
+    import app.main as main_module
+
+    db, TestingSessionLocal, test_engine = isolated_db
+    bootstrap_admin(db, "admin@medistock.health", "AdminPass!2026", "Admin")
+    monkeypatch.setattr(main_module, "engine", test_engine)
+    monkeypatch.setattr(main_module, "SessionLocal", TestingSessionLocal)
+    monkeypatch.setattr(main_module, "seed_database", lambda _db: None)
+
+    def override_get_db():
+        s = TestingSessionLocal()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    main_module.app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(main_module.app) as empty_client:
+            login = empty_client.post(
+                "/api/auth/login",
+                json={"email": "admin@medistock.health", "password": "AdminPass!2026"},
+            )
+            assert login.status_code == 200
+            summary = empty_client.get("/api/summary")
+            assert summary.status_code == 200
+            assert summary.json()["usable_units"] == 0
+            assert empty_client.get("/api/stockout-risks").json() == []
+            assert empty_client.get("/api/expiry-risks").json() == []
+            assert empty_client.get("/api/redistribution").json() == []
+            assert empty_client.get("/api/procurement").json() == []
+    finally:
+        main_module.app.dependency_overrides.clear()

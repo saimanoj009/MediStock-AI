@@ -12,10 +12,10 @@ MediStock AI is an enterprise healthcare supply-chain intelligence platform buil
 
 Healthcare facilities frequently experience simultaneous **medicine stockouts** in high-demand clinics and **avoidable expiry waste** in nearby facilities due to fragmented visibility, manual spreadsheets, and reactive ordering. MediStock AI solves this by:
 
-1. **Predicting stockouts early** using blended recent consumption velocity, usable (non-expired) batch stock, supplier lead time, and safety buffers.
-2. **Detecting expiry risk** at the batch level by comparing remaining batch quantities against expected consumption before expiry.
-3. **Proposing safe redistribution** between facilities while preserving donor safety-stock floors, preventing batch double-allocation, and validating transit and expiry buffers.
-4. **Computing net procurement** after accounting for usable stock, confirmed inbound orders, and feasible proposed transfers.
+1. **Predicting stockouts early (expiry-aware FEFO)** using blended 14-day recent consumption velocity (70%) + baseline demand (30%), FEFO batch depletion over time so soon-to-expire stock does not inflate days of cover, supplier lead time, and safety buffers.
+2. **Detecting expiry risk (FEFO batch allocation)** at the batch level by allocating demand sequentially from earliest-expiring to latest-expiring batches before estimating unused units.
+3. **Proposing safe redistribution** prioritized by stockout severity (`critical` → `high` → `watch`) while accounting for confirmed `inbound_qty`, preserving donor safety-stock floors, preventing batch double-allocation, and validating transit and expiry buffers.
+4. **Computing net procurement** after accounting for usable stock, confirmed inbound orders, and non-rejected proposed transfers.
 5. **Providing explainable decision intelligence** with structured supporting metrics, operational constraints, and optional Gemini summaries.
 
 ---
@@ -27,7 +27,8 @@ Healthcare facilities frequently experience simultaneous **medicine stockouts** 
 - **Admin User Management**: Searchable, filterable user directory with account creation, role/facility assignment, and activation/deactivation with immediate session revocation.
 - **Historical Consumption Trends (`/api/trends`)**: Continuous date-range aggregation distinguishing confirmed zero consumption from missing data.
 - **Explainable AI Decision Center**: Deterministic factor breakdowns and constraints on every recommendation, plus optional Gemini (`google-genai`) natural-language briefs.
-- **What-If Resilience Simulator**: In-memory stress-testing for demand surges and supplier delays without mutating base inventory.
+- **Database Design**: Normalized SQLAlchemy 2.0 schema (`facilities`, `medicines`, `inventory`, `batches`, `consumption`, `transfer_proposals`, `users`, `user_sessions`) with composite and foreign-key indexes (`ix_consumption_inv_date`, `ix_inventory_fac_med`), bounded SQL `ROW_NUMBER()` window queries for consumption history, and atomic conditional updates for transfer decisions.
+- **Production Policy Enforcement**: Production environments (`VERCEL=1` or `ENVIRONMENT=production`) require a managed PostgreSQL `DATABASE_URL`, a `JWT_SECRET_KEY` of at least 32 characters, and `COOKIE_SECURE=true` (also auto-enabled for `https://` CORS origins).
 
 ---
 
@@ -139,20 +140,27 @@ VITE_API_BASE_URL=http://localhost:8000/api
 
 ## Testing Instructions
 
-### Backend Tests (30 tests: engines, auth, RBAC, facility isolation, API)
+### Backend Tests (47 tests: engines, FEFO/expiry/stockout edge cases, auth, RBAC, facility isolation, API)
 
 ```powershell
 cd backend
 .\.venv\Scripts\pytest.exe -v
 ```
 
-### Frontend Tests & Production Build (12 tests)
+### Frontend Tests & Production Build (26 tests across 2 files)
 
 ```powershell
 cd frontend
-npm test
+npm test -- --run
 npm run build
 ```
+
+---
+
+## Known Limitations
+
+- **Decision-support only (non-mutating):** Approving or rejecting redistribution proposals persists audit-logged decisions (`TransferProposal`) without mutating physical `Batch.quantity` or generating live purchase orders.
+- **Per-process rate limiting:** `SlidingWindowRateLimiter` uses in-memory sliding windows (with trusted `X-Forwarded-For` parsing on Vercel); multi-instance deployments requiring strict global rate limits would need a shared store such as Redis/Upstash.
 
 ---
 

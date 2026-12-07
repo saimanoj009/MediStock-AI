@@ -793,4 +793,45 @@ describe('MediStock AI Authentication & Protected Dashboard', () => {
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog', { name: 'Sidebar navigation' })).not.toBeInTheDocument()
   })
+
+  it('renders Expiry intelligence, Procurement, and AI decision center pages', async () => {
+    setupAuthenticatedMocks(mockAdminUser)
+    vi.spyOn(api, 'get').mockImplementation((url) => {
+      if (url === '/auth/me') return Promise.resolve({ data: mockAdminUser })
+      if (url === '/summary') return Promise.resolve({ data: mockSummary })
+      if (url === '/stockout-risks') return Promise.resolve({ data: mockRisks })
+      if (url === '/expiry-risks') return Promise.resolve({ data: [] })
+      if (url === '/redistribution') return Promise.resolve({ data: mockTransfers })
+      if (url === '/procurement') return Promise.resolve({ data: [] })
+      if (url === '/inventory') return Promise.resolve({ data: mockInventory })
+      if (url === '/facilities') return Promise.resolve({ data: mockFacilities })
+      if (url === '/medicines') return Promise.resolve({ data: mockMedicines })
+      if (url === '/trends') return Promise.resolve({ data: mockTrendsAll })
+      if (url === '/assistant/insights') {
+        return Promise.resolve({
+          data: {
+            mode: 'rules-based-fallback',
+            explanation: 'Deterministic operational brief.',
+            verified_data: { top_stockout_risks: [], top_expiry_risks: [], procurement_actions: [] },
+          },
+        })
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    const user = userEvent.setup()
+    renderWithAuth()
+
+    await screen.findByText('Healthcare facilities')
+
+    await user.click(screen.getByRole('button', { name: /Expiry intelligence/i }))
+    expect(await screen.findByRole('heading', { name: 'Expiry intelligence' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Procurement/i }))
+    expect(await screen.findByRole('heading', { name: 'Procurement' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /AI decision center/i }))
+    await user.click(await screen.findByRole('button', { name: /Generate AI insights/i }))
+    expect(await screen.findByText('Deterministic operational brief.')).toBeInTheDocument()
+  })
 })

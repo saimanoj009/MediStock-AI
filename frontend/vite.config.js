@@ -6,10 +6,15 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          vendor: ['react', 'react-dom', 'axios'],
-          charts: ['recharts'],
-          icons: ['lucide-react'],
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+          if (id.includes('lucide-react')) return 'icons'
+          if (id.includes('/d3-') || id.includes('\\d3-') || id.includes('victory-vendor')) {
+            return 'charts-d3'
+          }
+          if (id.includes('recharts')) return 'charts'
+          if (id.includes('react') || id.includes('axios')) return 'vendor'
+          return undefined
         },
       },
     },
